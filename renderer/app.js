@@ -260,7 +260,7 @@ async function pagePaie() {
   $('#page').innerHTML = `<div class="bar"><h2>Paie mensuelle</h2>
     <select id="mois">${MOIS.map((m, i) => `<option value="${i + 1}" ${i + 1 === state.mois ? 'selected' : ''}>${m}</option>`).join('')}</select>
     <input id="annee" type="number" value="${state.annee}" min="2000" max="2100"><span id="statut"></span><span class="sp"></span>
-    ${can('paie') ? '<button id="vars">Variables du mois</button><button class="p" id="calc">Calculer la paie</button><button id="close" class="d">Clôturer</button>' : '<button id="vars">Variables du mois</button>'}
+    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
     ${can('export') ? '<button id="pdf">Bulletins PDF</button><button id="csv">Journal CSV</button>' : ''}</div>
     <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th class="n">Brut</th><th class="n">Cotis. sal.</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Autres ret.</th><th class="n">Net à payer</th><th class="n">Charges pat.</th><th class="n">Coût employeur</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
   void yearOpts;
@@ -281,7 +281,27 @@ async function pagePaie() {
     if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés.`, 'Clôturer', 'd'))) return;
     await api('per:close', state.periode.Id); toast('Période clôturée.'); await loadPaie();
   });
+  if ($('#ouvrir')) $('#ouvrir').onclick = guard(async () => { await api('per:open', state.annee, state.mois); toast('Période ouverte.'); await loadPaie(); });
+  if ($('#aller')) $('#aller').onclick = guard(async () => {
+    if (!state.travail) return;
+    state.annee = state.travail.Annee; state.mois = state.travail.Mois;
+    $('#mois').value = state.mois; $('#annee').value = state.annee; await loadPaie();
+  });
+  if ($('#rouvrir')) $('#rouvrir').onclick = guard(async () => {
+    if (!state.periode || !state.periode.Cloturee) return;
+    const per = state.periode;
+    openModal({ title: `Rouvrir ${MOIS[per.Mois - 1]} ${per.Annee}`, body: `<p>La période redevient la <b>période de travail</b> : elle pourra être modifiée et recalculée. Les mois suivants déjà clôturés ne sont <b>pas</b> recalculés automatiquement.</p>
+      <label>Motif de la réouverture (obligatoire, conservé dans le journal d'audit)<textarea name="motif" rows="3" style="width:100%"></textarea></label>`,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Rouvrir la période', cls: 'p', onClick: async () => {
+        const motif = $('[name=motif]', $('#modal')).value;
+        const r = await api('per:reopen', per.Id, motif);
+        toast('Période rouverte.');
+        if (r.suivantes && r.suivantes.length) toast(`Attention : ${r.suivantes.join(', ')} (clôturé${r.suivantes.length > 1 ? 's' : ''}) devr${r.suivantes.length > 1 ? 'ont' : 'a'} être recalculé${r.suivantes.length > 1 ? 's' : ''} après vos modifications.`, 'warn');
+        await loadPaie();
+      } }] });
+  });
   $('#vars').onclick = guard(openVariables);
+  if ($('#cumuls')) $('#cumuls').onclick = guard(openCumuls);
   if ($('#pdf')) $('#pdf').onclick = guard(async () => { if (!state.periode) return toast("Calculez d'abord la paie.", 'warn'); const r = await api('paie:pdf', state.periode.Id); if (r.saved) toast('PDF enregistré.'); });
   if ($('#csv')) $('#csv').onclick = guard(async () => { if (!state.periode) return toast("Calculez d'abord la paie.", 'warn'); const r = await api('paie:csv', state.periode.Id); if (r.saved) toast('Fichier CSV enregistré.'); });
   await loadPaie();
@@ -289,9 +309,21 @@ async function pagePaie() {
 
 async function loadPaie() {
   state.periode = await api('per:get', state.annee, state.mois);
+  state.travail = await api('per:ouverte');
   const rows = state.periode ? await api('paie:journal', state.periode.Id) : [];
-  $('#statut').innerHTML = !state.periode ? '<span class="badge">Période non ouverte</span>'
-    : state.periode.Cloturee ? '<span class="badge ok">Clôturée</span>' : `<span class="badge warn">Ouverte — ${rows.length} bulletin(s)</span>`;
+  const nom = (p) => `${MOIS[p.Mois - 1]} ${p.Annee}`;
+  const estTravail = !!(state.periode && !state.periode.Cloturee && state.travail && state.travail.Id === state.periode.Id);
+  let badge;
+  if (!state.periode) badge = state.travail ? `<span class="badge warn">Non ouverte — la période ${esc(nom(state.travail))} est ouverte</span>` : '<span class="badge">Période non ouverte</span>';
+  else if (state.periode.Cloturee) badge = '<span class="badge ok">Clôturée — lecture seule</span>';
+  else if (estTravail) badge = `<span class="badge warn">Ouverte — ${rows.length} bulletin(s)</span>`;
+  else badge = `<span class="badge">En attente — clôturez d'abord ${esc(state.travail ? nom(state.travail) : '')}</span>`;
+  $('#statut').innerHTML = badge;
+  const show = (id, v) => { const b = $(id); if (b) { b.hidden = !v; b.style.display = v ? '' : 'none'; } };
+  show('#calc', estTravail); show('#close', estTravail); show('#cumuls', estTravail);
+  show('#ouvrir', !state.periode && !state.travail);
+  show('#aller', !!state.travail && !estTravail);
+  show('#rouvrir', !!(state.periode && state.periode.Cloturee && !state.travail && can('admin')));
   const sum = (k) => rows.reduce((s, r) => s + Number(r[k]), 0);
   $('#tb').innerHTML = rows.length
     ? rows.map((r) => `<tr><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td><td class="n">${fmt(r.Brut)}</td><td class="n">${fmt(r.TotalCotisSalariales)}</td>
@@ -318,10 +350,71 @@ async function openDetail(bulletinId) {
       <p style="text-align:right;margin:4px 0">Coût total employeur : <b>${fmt(b.CoutEmployeur)} FCFA</b></p>` });
 }
 
+// ───────────── Reprise des cumuls de l'année (paie versée avant l'utilisation de l'application) ─────────────
+const nombreSaisi = (x) => { const t = String(x == null ? '' : x).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.'); return t === '' ? '' : Number(t); };
+
+/** Lignes collées depuis Excel : Matricule ; Mois payés ; Brut imposable ; [Assiette CFCE/TRIMF] ; IR retenu ; TRIMF retenue. */
+function lireCumulsCollés(texte) {
+  const lignes = [];
+  for (const brut of String(texte || '').split(/\r?\n/)) {
+    if (!brut.trim()) continue;
+    const c = brut.split(/\t|;/).map((x) => x.trim());
+    if (c.length < 5 || c.length > 6 || Number.isNaN(nombreSaisi(c[1])) || nombreSaisi(c[1]) === '') continue;   // en-tête ou ligne incomplète ignorée
+    lignes.push(c.length === 6
+      ? { Matricule: c[0], NbMois: nombreSaisi(c[1]), BrutImposable: nombreSaisi(c[2]), BrutCfceTrimf: nombreSaisi(c[3]), IrRetenu: nombreSaisi(c[4]), TrimfRetenu: nombreSaisi(c[5]) }
+      : { Matricule: c[0], NbMois: nombreSaisi(c[1]), BrutImposable: nombreSaisi(c[2]), BrutCfceTrimf: '', IrRetenu: nombreSaisi(c[3]), TrimfRetenu: nombreSaisi(c[4]) });
+  }
+  return lignes;
+}
+
+async function openCumuls() {
+  const annee = state.annee;
+  const editable = can('paie');
+  const emps = editable ? await api('emp:list') : [];
+  const jDef = Math.min(11, Math.max(1, state.mois - 1));
+  const moisOpts = MOIS.slice(0, 11).map((m, i) => `<option value="${i + 1}" ${i + 1 === jDef ? 'selected' : ''}>${m}</option>`).join('');
+  const body = `<p class="muted" style="margin-top:0">Pour les employés payés <b>avant</b> l'utilisation de PaieGestion en ${annee} : indiquez ce qui a déjà été payé de janvier au mois choisi. L'IR et la TRIMF de décembre (ou du solde de tout compte) sont alors régularisés sur l'<b>année entière</b>. Ne pas saisir les mois déjà calculés dans l'application.</p>
+    <div class="inline"><label class="muted">Cumuls arrêtés à fin de</label><select name="c_j" ${editable ? '' : 'disabled'}>${moisOpts}</select><span class="muted">${annee}</span></div>
+    <h4>Cumuls enregistrés pour ${annee}</h4><div id="cl"></div>
+    ${editable ? `<h4>Saisir un employé</h4><div class="inline">${sel('Employé', 'c_emp', emps.map((e) => [e.Id, `${e.Nom} ${e.Prenom} (${e.Matricule})`]), '')}${inp('Mois payés', 'c_n', '', 'number', 'min="1" max="11"')}${inp('Brut imposable cumulé', 'c_bi', '', 'number', 'min="0" step="1"')}${inp('Assiette CFCE/TRIMF cumulée (vide = identique)', 'c_bc', '', 'number', 'min="0" step="1"')}${inp('IR déjà retenu', 'c_ir', '', 'number', 'min="0" step="1"')}${inp('TRIMF déjà retenue', 'c_tr', '', 'number', 'min="0" step="1"')}<button type="button" class="p" id="c_add">Enregistrer</button></div>
+    <h4>Importer plusieurs employés (copier-coller depuis Excel)</h4>
+    <p class="muted" style="margin:0 0 6px">Une ligne par employé, colonnes séparées par une tabulation : <b>Matricule, Mois payés, Brut imposable cumulé, [Assiette CFCE/TRIMF cumulée], IR déjà retenu, TRIMF déjà retenue</b>. La colonne entre crochets est facultative.</p>
+    <textarea id="c_txt" rows="5" style="width:100%" placeholder="0001	10	5000000	450000	12000"></textarea>
+    <div class="inline" style="margin-top:6px"><button type="button" id="c_imp">Importer</button></div><div id="c_res"></div>` : ''}`;
+  const draw = async (root) => {
+    const list = await api('cumul:list', annee);
+    $('#cl', root).innerHTML = list.length
+      ? `<table class="mini"><thead><tr><th>Employé</th><th class="n">Jusqu'au mois</th><th class="n">Mois payés</th><th class="n">Brut imposable</th><th class="n">IR retenu</th><th class="n">TRIMF retenue</th><th></th></tr></thead><tbody>${list.map((x) => `<tr><td>${esc(x.Nom)} ${esc(x.Prenom)} <span class="muted">${esc(x.Matricule)}</span></td><td class="n">${esc(MOIS[x.JusquAuMois - 1])}</td><td class="n">${x.NbMois}</td><td class="n">${fmt(x.BrutImposable)}</td><td class="n">${fmt(x.IrRetenu)}</td><td class="n">${fmt(x.TrimfRetenu)}</td><td class="n">${editable ? `<button class="s d" data-delc="${x.EmployeId}">Supprimer</button>` : ''}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="muted">Aucun cumul repris pour cette année.</p>';
+    root.querySelectorAll('[data-delc]').forEach((b) => { b.onclick = guard(async () => { await api('cumul:delete', Number(b.dataset.delc), annee); await draw(root); }); });
+  };
+  openModal({ title: `Reprise des cumuls ${annee}`, wide: true, body, buttons: [cancelBtn], onOpen: (root) => {
+    guard(draw)(root);
+    const mois = () => Number($('[name=c_j]', root).value);
+    const add = $('#c_add', root);
+    if (add) add.onclick = guard(async () => {
+      await api('cumul:save', { EmployeId: Number($('[name=c_emp]', root).value), Annee: annee, JusquAuMois: mois(), NbMois: nombreSaisi($('[name=c_n]', root).value),
+        BrutImposable: nombreSaisi($('[name=c_bi]', root).value), BrutCfceTrimf: nombreSaisi($('[name=c_bc]', root).value),
+        IrRetenu: nombreSaisi($('[name=c_ir]', root).value), TrimfRetenu: nombreSaisi($('[name=c_tr]', root).value) });
+      for (const n of ['c_n', 'c_bi', 'c_bc', 'c_ir', 'c_tr']) $(`[name=${n}]`, root).value = '';
+      toast('Cumul enregistré.'); await draw(root);
+    });
+    const imp = $('#c_imp', root);
+    if (imp) imp.onclick = guard(async () => {
+      const lignes = lireCumulsCollés($('#c_txt', root).value);
+      if (!lignes.length) return toast('Aucune ligne valide : vérifiez le format (colonnes séparées par une tabulation).', 'warn');
+      const r = await api('cumul:import', { Annee: annee, JusquAuMois: mois(), lignes });
+      $('#c_res', root).innerHTML = `<p><b>${r.importes}</b> employé(s) importé(s).</p>${r.erreurs.length ? `<p class="muted">Lignes refusées :</p><ul>${r.erreurs.map((e) => `<li>Ligne ${e.ligne}${e.matricule ? ` (${esc(e.matricule)})` : ''} : ${esc(e.message)}</li>`).join('')}</ul>` : ''}`;
+      if (r.importes) { $('#c_txt', root).value = ''; await draw(root); }
+    });
+  } });
+}
+
 async function openVariables() {
   let per = state.periode;
   if (!per) { if (!can('paie')) return toast("Aucune période ouverte pour ce mois.", 'warn'); per = state.periode = await api('per:open', state.annee, state.mois); }
-  const editable = can('paie') && !per.Cloturee;
+  const travail = await api('per:ouverte');
+  const editable = can('paie') && !per.Cloturee && !!travail && travail.Id === per.Id;
   const [emps, rubs] = editable ? await Promise.all([api('emp:list'), api('rub:list')]) : [[], []];
   const body = `<p class="muted" style="margin-top:0">Éléments propres à ${MOIS[state.mois - 1]} ${state.annee} : heures supplémentaires, primes exceptionnelles (gains) ou absences, acomptes (retenues). Après toute modification, relancez « Calculer la paie ».</p>
     <h4>Jours travaillés</h4><p class="muted" style="margin-top:0">Pour un employé qui n'a pas travaillé tout le mois, indiquez ses jours travaillés : les rubriques proratisées sont multipliées par jours / 26. Sans saisie, le mois est complet.</p>
