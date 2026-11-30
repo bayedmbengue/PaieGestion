@@ -24,6 +24,8 @@ test('bulletin de référence reproduit par le flux complet', async () => {
     if (/FROM paie\.Conge c/.test(sql)) return [];
     if (/FROM paie\.BulletinPaie b JOIN paie\.PeriodePaie/.test(sql)) return [];
     if (/FROM paie\.PresencePeriode/.test(sql)) return [];
+    if (/FROM paie\.CumulAnterieur WHERE/.test(sql)) return [];
+    if (/FROM paie\.PeriodePaie WHERE Cloturee = 0/.test(sql)) return [];
     if (/FROM paie\.PeriodePaie WHERE Id/.test(sql)) return [{ Id: 1, Annee: 2026, Mois: 10, Cloturee: false }];
     if (/FROM paie\.ParametreLegal/.test(sql)) return params;
     if (/FROM paie\.BaremeIR/.test(sql)) return ir;

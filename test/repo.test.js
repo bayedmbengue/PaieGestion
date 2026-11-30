@@ -13,17 +13,21 @@ test('le script SQL fournit toutes les rubriques utilisées par le calcul', () =
   for (const c of RUB) assert.ok(schema.includes(`N'${c}'`), `rubrique absente du script : ${c}`);
 });
 
-function fakeDb(cumulsPrec = [], employe = {}, lignesUnion = null, presences = []) {
+function fakeDb(cumulsPrec = [], employe = {}, lignesUnion = null, presences = [], reprises = []) {
   const inserted = { bulletins: [], lignes: [] };
+  const queries = [];
   const params = [['IPRES_RG_SAL', 5.6], ['IPRES_RG_PAT', 8.4], ['IPRES_RG_PLAFOND', 432000], ['IPRES_RCC_SAL', 2.4], ['IPRES_RCC_PAT', 3.6],
     ['IPRES_RCC_PLAFOND', 1296000], ['CSS_PF_PAT', 7], ['CSS_ATMP_PAT', 1], ['CSS_PLAFOND', 63000], ['CFCE_PAT', 3], ['ABATTEMENT_IR', 30], ['ABATTEMENT_IR_PLAFOND', 900000],
     ['IPM_SAL', 5], ['IPM_PAT', 6], ['IPM_PLAFOND_SAL', 12500], ['IPM_PLAFOND_PAT', 15000], ['EXO_PRIME_TRANS', 26000]]
     .map(([Code, Valeur]) => ({ Code, Valeur }));
   const rub = RUB.map((Code, i) => ({ Id: i + 1, Code, Libelle: Code, Ordre: i * 10 }));
   const run = async (sql, p) => {
+    queries.push(sql);
     if (/FROM paie\.Conge c/.test(sql)) return [];
     if (/FROM paie\.BulletinPaie b JOIN paie\.PeriodePaie/.test(sql)) return cumulsPrec;
     if (/FROM paie\.PresencePeriode/.test(sql)) return presences;
+    if (/FROM paie\.CumulAnterieur WHERE/.test(sql)) return reprises;
+    if (/FROM paie\.PeriodePaie WHERE Cloturee = 0/.test(sql)) return [];
     if (/FROM paie\.PeriodePaie WHERE Id/.test(sql)) return [{ Id: 1, Annee: 2026, Mois: 11, Cloturee: false }];
     if (/FROM paie\.ParametreLegal/.test(sql)) return params;
     if (/FROM paie\.BaremeIR/.test(sql)) return [{ TrancheMin: 0, TrancheMax: 630000, Taux: 0 }, { TrancheMin: 630000, TrancheMax: 1500000, Taux: 20 }, { TrancheMin: 1500000, TrancheMax: null, Taux: 30 }];
@@ -40,7 +44,7 @@ function fakeDb(cumulsPrec = [], employe = {}, lignesUnion = null, presences = [
     throw new Error('Requête inattendue : ' + sql.slice(0, 80));
   };
   return {
-    inserted,
+    inserted, queries,
     query: async (sql) => { if (/Verifie=0/.test(sql)) return [{ n: 3 }]; return []; },
     tx: async (fn) => fn(run),
   };
@@ -135,4 +139,23 @@ test('calculerPeriode : rubrique affectée ET variable du mois → une seule lig
   const lignes = db.inserted.lignes.filter((x) => /transport/i.test(x.l));
   assert.equal(lignes.length, 1, 'la rubrique ne doit apparaître qu\'une fois');
   assert.equal(lignes[0].g, 10000);
+});
+
+test('reprise des cumuls : l\'IR déjà retenu de janvier à octobre est déduit (novembre = 0 si l\'impôt dû est déjà couvert)', async () => {
+  const sans = fakeDb();
+  await repo.calculerPeriode(sans, 1, { id: 1 });
+  const irSans = sans.inserted.bulletins[0].ir;
+  assert.ok(irSans > 0, 'sans reprise, novembre est calculé comme un premier mois');
+
+  const avec = fakeDb([], {}, null, [], [{ EmployeId: 7, NbMois: 10, BrutImposable: 3000000, BrutCfceTrimf: 3000000, IrRetenu: 1000000, TrimfRetenu: 0 }]);
+  await repo.calculerPeriode(avec, 1, { id: 1 });
+  assert.equal(avec.inserted.bulletins[0].ir, 0, 'cumul déjà retenu supérieur à l\'impôt dû : aucune retenue en cours d\'année');
+  assert.ok(avec.queries.some((q) => /JusquAuMois/.test(q) && /BulletinPaie b JOIN/.test(q)), 'les mois repris ne sont pas comptés deux fois');
+});
+
+test('reprise des cumuls : sans IR retenu, le revenu repris remonte la retenue (régularisation sur l\'année)', async () => {
+  const avec = fakeDb([], {}, null, [], [{ EmployeId: 7, NbMois: 10, BrutImposable: 3000000, BrutCfceTrimf: 3000000, IrRetenu: 0, TrimfRetenu: 0 }]);
+  await repo.calculerPeriode(avec, 1, { id: 1 });
+  const irSans = (await (async () => { const d = fakeDb(); await repo.calculerPeriode(d, 1, { id: 1 }); return d.inserted.bulletins[0].ir; })());
+  assert.ok(avec.inserted.bulletins[0].ir > irSans, 'les 10 mois payés sans retenue d\'IR sont rattrapés');
 });
