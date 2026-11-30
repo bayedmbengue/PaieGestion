@@ -355,11 +355,26 @@ async function deleteEmployeRubrique(db, id, user) {
 }
 
 // ───────────────────────── Périodes et variables ─────────────────────────
+const MOIS_NOMS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+const nomPeriode = (p) => `${MOIS_NOMS[Number(p.Mois) - 1]} ${p.Annee}`;
+
+/**
+ * Période de travail = la période OUVERTE (la plus ancienne s'il en reste plusieurs d'avant cette règle).
+ * Elle seule peut être modifiée et calculée ; toutes les autres sont en lecture seule.
+ * Pour modifier un mois passé : clôturer la période de travail, puis rouvrir ce mois (avec un motif).
+ */
+async function periodeOuverte(db) {
+  const r = await db.query('SELECT TOP 1 Id, Annee, Mois FROM paie.PeriodePaie WHERE Cloturee = 0 ORDER BY Annee, Mois');
+  return r[0] || null;
+}
+
 async function getOrCreatePeriode(db, annee, mois) {
   annee = Math.trunc(num(annee)); mois = Math.trunc(num(mois));
   if (annee < 2000 || annee > 2100 || mois < 1 || mois > 12) throw new Error('Période invalide.');
   let r = await db.query('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Annee=@a AND Mois=@m', { a: annee, m: mois });
   if (!r[0]) {
+    const w = await periodeOuverte(db);
+    if (w) throw new Error(`La période ${nomPeriode(w)} est ouverte : clôturez-la avant d'ouvrir ${nomPeriode({ Annee: annee, Mois: mois })}.`);
     await db.query('INSERT INTO paie.PeriodePaie (Annee, Mois) VALUES (@a, @m)', { a: annee, m: mois });
     r = await db.query('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Annee=@a AND Mois=@m', { a: annee, m: mois });
   }
@@ -372,16 +387,35 @@ async function findPeriode(db, annee, mois) {
 }
 
 async function cloturerPeriode(db, id, user) {
+  await assertOuverte(db, id);
   const n = (await db.query('SELECT COUNT(*) AS n FROM paie.BulletinPaie WHERE PeriodeId=@id', { id }))[0].n;
   if (!n) throw new Error('Aucun bulletin à clôturer : calculez la paie avant de clôturer.');
   await db.query('UPDATE paie.PeriodePaie SET Cloturee=1, DateCloture=SYSDATETIME() WHERE Id=@id', { id });
   await audit(db, user, 'CLOTURE', 'PeriodePaie', id, `${n} bulletins`);
 }
 
+/** Rouvre une période clôturée (motif obligatoire, tracé). Impossible tant qu'une autre période est ouverte. */
+async function rouvrirPeriode(db, id, motif, user) {
+  const p = (await db.query('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Id=@id', { id }))[0];
+  if (!p) throw new Error('Période introuvable.');
+  if (!p.Cloturee) throw new Error('Cette période est déjà ouverte.');
+  const m = String(motif || '').trim();
+  if (m.length < 5) throw new Error('Indiquez le motif de la réouverture (au moins 5 caractères).');
+  const w = await periodeOuverte(db);
+  if (w) throw new Error(`La période ${nomPeriode(w)} est ouverte : clôturez-la avant de rouvrir ${nomPeriode(p)}.`);
+  await db.query('UPDATE paie.PeriodePaie SET Cloturee=0, DateCloture=NULL WHERE Id=@id', { id });
+  const apres = await db.query('SELECT Annee, Mois FROM paie.PeriodePaie WHERE Cloturee=1 AND (Annee * 12 + Mois) > @k ORDER BY Annee, Mois', { k: p.Annee * 12 + p.Mois });
+  await audit(db, user, 'REOUVERTURE', 'PeriodePaie', id, `${nomPeriode(p)} — motif : ${m}`);
+  return { ...p, Cloturee: false, suivantes: (apres || []).map(nomPeriode) };
+}
+
+/** Une période ne peut être modifiée que si elle est ouverte ET si c'est la période de travail. */
 async function assertOuverte(db, periodeId) {
   const p = (await db.query('SELECT Cloturee FROM paie.PeriodePaie WHERE Id=@id', { id: periodeId }))[0];
   if (!p) throw new Error('Période introuvable.');
-  if (p.Cloturee) throw new Error('Cette période est clôturée.');
+  if (p.Cloturee) throw new Error('Cette période est clôturée : lecture seule. Pour la modifier, clôturez la période ouverte puis rouvrez celle-ci.');
+  const w = await periodeOuverte(db);
+  if (w && Number(w.Id) !== Number(periodeId)) throw new Error(`Seule la période ${nomPeriode(w)} (ouverte) peut être modifiée. Clôturez-la d'abord.`);
 }
 
 const listVariables = (db, periodeId) => db.query(`
@@ -441,6 +475,70 @@ async function deletePresence(db, employeId, periodeId, user) {
   await audit(db, user, 'SUPPRESSION', 'PresencePeriode', null, `emp ${employeId} période ${periodeId}`);
 }
 
+// ───────────────────────── Reprise des cumuls de l'année ─────────────────────────
+const listCumuls = (db, annee) => db.query(`
+  SELECT c.EmployeId, e.Matricule, e.Nom, e.Prenom, c.Annee, c.JusquAuMois, c.NbMois, c.BrutImposable, c.BrutCfceTrimf,
+         c.IrRetenu, c.TrimfRetenu, c.Commentaire
+  FROM paie.CumulAnterieur c JOIN paie.Employe e ON e.Id = c.EmployeId
+  WHERE c.Annee = @a ORDER BY e.Nom, e.Prenom`, { a: Number(annee) });
+
+/** Valide et normalise une reprise de cumuls (lève une erreur lisible sinon). */
+function normaliserCumul(d) {
+  const annee = Math.trunc(num(d.Annee));
+  const jusqu = Math.trunc(num(d.JusquAuMois));
+  const nb = Math.trunc(num(d.NbMois));
+  if (!(annee >= 2000 && annee <= 2100)) throw new Error('Année invalide.');
+  if (!(jusqu >= 1 && jusqu <= 11)) throw new Error('« Arrêté à fin de » : un mois de janvier à novembre.');
+  if (!(nb >= 1 && nb <= jusqu)) throw new Error(`Nombre de mois payés : entre 1 et ${jusqu}.`);
+  // un montant laissé vide n'est jamais compris comme 0 : il doit être saisi (0 si aucun)
+  const requis = (v) => (v === '' || v == null ? NaN : Number(v));
+  const bi = requis(d.BrutImposable);
+  const bcf = d.BrutCfceTrimf === '' || d.BrutCfceTrimf == null ? bi : requis(d.BrutCfceTrimf);
+  const ir = requis(d.IrRetenu);
+  const trimf = requis(d.TrimfRetenu);
+  for (const [v, l] of [[bi, 'Brut imposable cumulé'], [bcf, 'Assiette CFCE/TRIMF cumulée'], [ir, 'IR déjà retenu'], [trimf, 'TRIMF déjà retenue']]) {
+    if (!Number.isFinite(v) || v < 0) throw new Error(`${l} : un montant positif ou nul est attendu (0 si aucun).`);
+  }
+  return { annee, jusqu, nb, bi: Math.round(bi), bcf: Math.round(bcf), ir: Math.round(ir), trimf: Math.round(trimf), com: String(d.Commentaire || '').slice(0, 200) || null };
+}
+
+async function saveCumul(db, d, user) {
+  const v = normaliserCumul(d);
+  const emp = (await db.query('SELECT Id FROM paie.Employe WHERE Id=@e', { e: Number(d.EmployeId) }))[0];
+  if (!emp) throw new Error('Employé introuvable.');
+  await db.query(`MERGE paie.CumulAnterieur AS t USING (SELECT @e AS EmployeId, @a AS Annee) AS s
+    ON t.EmployeId = s.EmployeId AND t.Annee = s.Annee
+    WHEN MATCHED THEN UPDATE SET JusquAuMois=@j, NbMois=@n, BrutImposable=@bi, BrutCfceTrimf=@bcf, IrRetenu=@ir, TrimfRetenu=@tr, Commentaire=@c, SaisiLe=SYSDATETIME()
+    WHEN NOT MATCHED THEN INSERT (EmployeId, Annee, JusquAuMois, NbMois, BrutImposable, BrutCfceTrimf, IrRetenu, TrimfRetenu, Commentaire)
+      VALUES (@e, @a, @j, @n, @bi, @bcf, @ir, @tr, @c);`,
+  { e: Number(d.EmployeId), a: v.annee, j: v.jusqu, n: v.nb, bi: v.bi, bcf: v.bcf, ir: v.ir, tr: v.trimf, c: v.com });
+  await audit(db, user, 'MODIFICATION', 'CumulAnterieur', Number(d.EmployeId),
+    `année ${v.annee}, mois 1-${v.jusqu} (${v.nb} payés) : brut imposable ${v.bi}, IR ${v.ir}, TRIMF ${v.trimf}`);
+}
+
+async function deleteCumul(db, employeId, annee, user) {
+  await db.query('DELETE FROM paie.CumulAnterieur WHERE EmployeId=@e AND Annee=@a', { e: Number(employeId), a: Number(annee) });
+  await audit(db, user, 'SUPPRESSION', 'CumulAnterieur', Number(employeId), `année ${annee}`);
+}
+
+/** Import en lot (collé depuis Excel) : une ligne = un employé repéré par son matricule. Les lignes valides sont importées, les autres signalées. */
+async function importCumuls(db, d, user) {
+  const emps = await db.query('SELECT Id, Matricule FROM paie.Employe');
+  const parMat = new Map(emps.map((e) => [String(e.Matricule).trim().toLowerCase(), e.Id]));
+  const erreurs = [];
+  let importes = 0;
+  for (const [i, l] of (d.lignes || []).entries()) {
+    const mat = String(l.Matricule || '').trim();
+    try {
+      const id = parMat.get(mat.toLowerCase());
+      if (!id) throw new Error(`matricule « ${mat} » introuvable`);
+      await saveCumul(db, { ...l, EmployeId: id, Annee: d.Annee, JusquAuMois: d.JusquAuMois }, user);
+      importes += 1;
+    } catch (e) { erreurs.push({ ligne: i + 1, matricule: mat, message: e.message }); }
+  }
+  return { importes, erreurs };
+}
+
 // ───────────────────────── Calcul de la paie ─────────────────────────
 async function loadParams(run, dateIso) {
   const rows = await run('SELECT Code, Valeur FROM paie.ParametreLegal WHERE DateDebut<=@d AND (DateFin IS NULL OR DateFin>=@d) ORDER BY DateDebut', { d: dateIso });
@@ -461,6 +559,8 @@ async function calculerPeriode(db, periodeId, user) {
     const per = (await run('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Id=@id', { id: periodeId }))[0];
     if (!per) throw new Error('Période introuvable.');
     if (per.Cloturee) throw new Error('Cette période est clôturée : recalcul impossible.');
+    const travail = (await run('SELECT TOP 1 Id, Annee, Mois FROM paie.PeriodePaie WHERE Cloturee = 0 ORDER BY Annee, Mois'))[0];
+    if (travail && Number(travail.Id) !== Number(per.Id)) throw new Error(`Seule la période ${nomPeriode(travail)} (ouverte) peut être calculée. Clôturez-la d'abord.`);
     const { debut, fin } = monthBounds(per.Annee, per.Mois);
     const p = await loadParams(run, debut);
     const rub = Object.fromEntries((await run('SELECT Id, Code, Libelle, Ordre FROM paie.Rubrique')).map((r) => [r.Code, r]));
@@ -478,8 +578,20 @@ async function calculerPeriode(db, periodeId, user) {
              SUM(ISNULL(b.BrutCfceTrimf, ISNULL(b.BrutImposable, b.Brut))) AS BrutCfceTrimf,
              SUM(b.ImpotRevenu) AS Ir, SUM(b.TRIMF) AS Trimf
       FROM paie.BulletinPaie b JOIN paie.PeriodePaie pp ON pp.Id = b.PeriodeId
-      WHERE pp.Annee = @annee AND pp.Mois < @mois GROUP BY b.EmployeId`, { annee: per.Annee, mois: per.Mois }))
+      WHERE pp.Annee = @annee AND pp.Mois < @mois
+        -- les mois couverts par une reprise de cumuls ne sont pas comptés deux fois
+        AND pp.Mois > ISNULL((SELECT c.JusquAuMois FROM paie.CumulAnterieur c WHERE c.EmployeId = b.EmployeId AND c.Annee = pp.Annee AND c.JusquAuMois < @mois), 0)
+      GROUP BY b.EmployeId`, { annee: per.Annee, mois: per.Mois }))
       .map((x) => [x.EmployeId, { nb: Number(x.Nb), brutImposable: Number(x.BrutImposable), brutCfceTrimf: Number(x.BrutCfceTrimf), ir: Number(x.Ir), trimf: Number(x.Trimf) }]));
+
+    // Reprise des cumuls : paie de janvier au mois « JusquAuMois » versée avant l'utilisation de l'application
+    for (const x of await run(`SELECT EmployeId, NbMois, BrutImposable, BrutCfceTrimf, IrRetenu, TrimfRetenu
+      FROM paie.CumulAnterieur WHERE Annee = @annee AND JusquAuMois < @mois`, { annee: per.Annee, mois: per.Mois })) {
+      const c = cumuls.get(x.EmployeId) || { nb: 0, brutImposable: 0, brutCfceTrimf: 0, ir: 0, trimf: 0 };
+      c.nb += Number(x.NbMois); c.brutImposable += Number(x.BrutImposable); c.brutCfceTrimf += Number(x.BrutCfceTrimf);
+      c.ir += Number(x.IrRetenu); c.trimf += Number(x.TrimfRetenu);
+      cumuls.set(x.EmployeId, c);
+    }
 
     // Jours travaillés du mois par employé (absent = mois complet, aucune proratisation)
     const presences = new Map((await run('SELECT EmployeId, JoursTravailles FROM paie.PresencePeriode WHERE PeriodeId = @per', { per: periodeId })).map((x) => [x.EmployeId, Number(x.JoursTravailles)]));
@@ -929,7 +1041,7 @@ module.exports = {
   listEmployes, getEmploye, saveEmploye, deactivateEmploye, listRubriquesSaisie,
   listRubriques, saveRubrique, listEmployeRubriques, saveEmployeRubrique, closeEmployeRubrique, deleteEmployeRubrique,
   listCategories, saveCategorie, listTypesConge, saveTypeConge, listConges, saveConge, setStatutConge, deleteConge, soldesAt, setSoldeInitial,
-  listPlan, savePlanCompte, listComptesRubriques, saveCompteRubrique, listParamsCompta, saveParamCompta, ecrituresPeriode, reversementsPeriode, virementsPeriode, getOrCreatePeriode, findPeriode, cloturerPeriode, listVariables, saveVariable, deleteVariable, listPresences, savePresence, deletePresence,
+  listPlan, savePlanCompte, listComptesRubriques, saveCompteRubrique, listParamsCompta, saveParamCompta, ecrituresPeriode, reversementsPeriode, virementsPeriode, getOrCreatePeriode, findPeriode, cloturerPeriode, listVariables, saveVariable, deleteVariable, periodeOuverte, rouvrirPeriode, listPresences, savePresence, deletePresence, listCumuls, saveCumul, deleteCumul, importCumuls,
   calculerPeriode, journal, getBulletins, unverifiedCount,
   listParams, saveRow, deleteRow, getEntreprise, saveEntreprise,
   ROLES, needsAdmin, listUsers, createUser, setUserActive, resetPassword,

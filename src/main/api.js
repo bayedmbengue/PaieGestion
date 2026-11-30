@@ -82,11 +82,17 @@ function registerApi(handle, E) {
   handle('per:get', 'read', (annee, mois) => repo.findPeriode(db, annee, mois));
   handle('per:open', 'paie', (annee, mois) => repo.getOrCreatePeriode(db, annee, mois));
   handle('per:close', 'paie', (id) => repo.cloturerPeriode(db, Number(id), E.user()));
+  handle('per:ouverte', 'read', () => repo.periodeOuverte(db));
+  handle('per:reopen', 'admin', (id, motif) => repo.rouvrirPeriode(db, Number(id), motif, E.user()));
   handle('var:list', 'read', (periodeId) => repo.listVariables(db, Number(periodeId)));
   handle('var:save', 'paie', (d) => repo.saveVariable(db, d, E.user()));
   handle('pres:list', 'read', (periodeId) => repo.listPresences(db, Number(periodeId)));
   handle('pres:save', 'paie', (d) => repo.savePresence(db, d, E.user()));
   handle('pres:delete', 'paie', (employeId, periodeId) => repo.deletePresence(db, Number(employeId), Number(periodeId), E.user()));
+  handle('cumul:list', 'read', (annee) => repo.listCumuls(db, Number(annee)));
+  handle('cumul:save', 'paie', (d) => repo.saveCumul(db, d, E.user()));
+  handle('cumul:delete', 'paie', (employeId, annee) => repo.deleteCumul(db, Number(employeId), Number(annee), E.user()));
+  handle('cumul:import', 'paie', (d) => repo.importCumuls(db, d, E.user()));
   handle('var:delete', 'paie', (id, periodeId) => repo.deleteVariable(db, Number(id), Number(periodeId), E.user()));
 
   handle('paie:calculer', 'paie', (periodeId) => repo.calculerPeriode(db, Number(periodeId), E.user()));
