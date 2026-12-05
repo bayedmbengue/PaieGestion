@@ -29,7 +29,8 @@ const can = (p) => !!state.user && (PERMS[state.user.role] || []).includes(p);
 async function api(channel, ...args) {
   const r = await window.paie.call(channel, ...args);
   if (!r.ok) {
-    if (/Session expirée/.test(r.error)) { state.user = null; showLogin(false); }
+    if (/Session expirée/.test(r.error)) { state.user = null; closeModal(); showLogin(false, r.error); }
+    else if (/Changement de mot de passe obligatoire/.test(r.error)) { closeModal(); showForcedChange(); }
     throw new Error(r.error);
   }
   return r.data;
@@ -126,9 +127,67 @@ function showLogin(needsAdmin, msg) {
         await api('auth:createAdmin', { Login: d.login, NomComplet: d.nom, Password: d.password });
       }
       state.user = await api('auth:login', { login: d.login, password: d.password });
-      showApp();
+      if (state.user.mustChange) showForcedChange(d.password); else showApp();
     } catch (e) { err(e.message); btn.disabled = false; }
   };
+}
+
+const REGLE_MDP = '8 caractères au moins, avec au moins une lettre et un chiffre, sans votre identifiant.';
+const champMdp = (label, name, extra = '') => `<label class="f"><span>${esc(label)}</span><span class="pw"><input name="${name}" type="password" ${extra}><button type="button" class="eye" data-eye title="Afficher / masquer le mot de passe" aria-label="Afficher le mot de passe">${icon('eye', 16)}</button></span></label>`;
+function brancherYeux(root = document) {
+  root.querySelectorAll('[data-eye]').forEach((b) => {
+    b.onclick = () => {
+      const i = b.previousElementSibling; const show = i.type === 'password';
+      i.type = show ? 'text' : 'password'; b.classList.toggle('on', show);
+      b.setAttribute('aria-label', show ? 'Masquer le mot de passe' : 'Afficher le mot de passe');
+    };
+  });
+}
+/** Vérifications faites avant l'envoi (le serveur refait les mêmes contrôles). */
+function verifierNouveauMdp(nouveau, confirmation) {
+  if (nouveau !== confirmation) throw new Error('Les deux nouveaux mots de passe ne correspondent pas.');
+  if (nouveau.length < 8 || !/[A-Za-zÀ-ÿ]/.test(nouveau) || !/[0-9]/.test(nouveau)) throw new Error(`Mot de passe trop faible : ${REGLE_MDP}`);
+}
+
+/** Écran affiché quand un administrateur a créé le compte ou réinitialisé le mot de passe : le titulaire choisit le sien. */
+function showForcedChange(ancienConnu) {
+  $('#root').innerHTML = `<div class="login solo"><form id="cf" class="card" autocomplete="off">
+    <h1>Nouveau mot de passe</h1>
+    <p>Votre mot de passe a été fixé par un administrateur. Choisissez le vôtre pour continuer. ${esc(REGLE_MDP)}</p>
+    ${ancienConnu ? '' : champMdp('Mot de passe actuel (provisoire)', 'ancien', 'required autofocus')}
+    ${champMdp('Nouveau mot de passe', 'nouveau', `required ${ancienConnu ? 'autofocus' : ''}`)}
+    ${champMdp('Confirmer le nouveau mot de passe', 'confirmation', 'required')}
+    <div id="cmsg"></div>
+    <div class="row"><button class="p" type="submit">Enregistrer et continuer</button></div>
+    <p class="dbinfo"><a href="#" id="cf-out">Se déconnecter</a></p>
+  </form></div>`;
+  brancherYeux($('#cf'));
+  $('#cf-out').onclick = guard(async (ev) => { ev.preventDefault(); await api('auth:logout'); state.user = null; showLogin(false); });
+  $('#cf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const d = formData(ev.target);
+    const btn = $('button[type=submit]', ev.target); btn.disabled = true;
+    try {
+      verifierNouveauMdp(d.nouveau, d.confirmation);
+      state.user = await api('auth:changePassword', { ancien: ancienConnu || d.ancien, nouveau: d.nouveau });
+      toast('Mot de passe enregistré.');
+      showApp();
+    } catch (e) { $('#cmsg').innerHTML = `<div class="msg">${esc(e.message)}</div>`; btn.disabled = false; }
+  };
+}
+
+/** « Mon mot de passe » : ouvert depuis le nom de l'utilisateur, en haut à droite. */
+function openMonMotDePasse() {
+  openModal({ title: 'Changer mon mot de passe', body: `<form id="mf" autocomplete="off">
+    <p class="muted" style="margin-top:0">${esc(REGLE_MDP)}</p>
+    ${champMdp('Mot de passe actuel', 'ancien', 'required autofocus')}${champMdp('Nouveau mot de passe', 'nouveau', 'required')}${champMdp('Confirmer le nouveau mot de passe', 'confirmation', 'required')}</form>`,
+  onOpen: (root) => brancherYeux(root),
+  buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => {
+    const f = $('#mf'); if (!f.reportValidity()) return false;
+    const d = formData(f); verifierNouveauMdp(d.nouveau, d.confirmation);
+    await api('auth:changePassword', { ancien: d.ancien, nouveau: d.nouveau });
+    toast('Mot de passe modifié.'); return true;
+  } }] });
 }
 
 // ───────────── Icônes (SVG en ligne, aucun fichier externe) ─────────────
@@ -178,10 +237,11 @@ function showApp() {
       <nav class="navlist" aria-label="Menu principal">${nav}</nav>
       <div class="foot">${icon('db', 14)}<span>${esc(state.info.database)} · ${esc(state.info.server)}<br>Version ${esc(state.info.version)}</span></div></aside>
     <div class="content"><header class="top"><div class="crumb" id="crumb"></div><span class="sp"></span>
-      <span class="who"><span class="avatar">${esc(initials(state.user.nom))}</span><span><b>${esc(state.user.nom)}</b><small>${esc(ROLE_LABEL[state.user.role] || state.user.role)}</small></span></span>
+      <button class="who" id="moi" title="Changer mon mot de passe"><span class="avatar">${esc(initials(state.user.nom))}</span><span><b>${esc(state.user.nom)}</b><small>${esc(ROLE_LABEL[state.user.role] || state.user.role)}</small></span></button>
       <button id="logout" class="s ghost" title="Se déconnecter">${icon('logout', 16)} Déconnexion</button></header>
       <main id="page"></main></div></div>`;
   document.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(b.dataset.page); });
+  $('#moi').onclick = openMonMotDePasse;
   $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; state.page = 'accueil'; showLogin(false); });
   go(state.page);
 }
@@ -206,10 +266,10 @@ async function pageAccueil() {
   const todayIso = today();
   // Chaque bloc est chargé indépendamment : une erreur sur l'un n'empêche pas d'afficher les autres.
   const settle = (p) => p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
-  const [empR, travailR, entR, attenteR, approuvesR, paramsR] = await Promise.all([
+  const [empR, travailR, entR, attenteR, approuvesR, paramsR, saveR] = await Promise.all([
     settle(api('emp:list')), settle(api('per:ouverte')), settle(api('ent:get')),
     settle(api('conge:list', { statut: 'DEMANDE' })), settle(api('conge:list', { annee: now.getFullYear(), statut: 'APPROUVE' })),
-    settle(api('params:list')),
+    settle(api('params:list')), settle(can('admin') ? api('backup:reminder') : Promise.resolve(null)),
   ]);
   const emps = empR.ok ? empR.v : [];
   const travail = travailR.ok ? travailR.v : null;
@@ -262,6 +322,7 @@ async function pageAccueil() {
       <span class="sp"></span>
       ${can('write') ? `<button data-q="emp-new">${icon('plus', 15)} Nouvel employé</button>` : ''}
       <button class="p" data-go="paie">${esc(perAction)}</button></div>
+    ${saveR.ok && saveR.v && saveR.v.aFaire ? `<div class="dnote">${icon('db', 15)}<span><b>${saveR.v.derniere ? `Dernière sauvegarde il y a ${saveR.v.jours} jour(s).` : 'Aucune sauvegarde de la base.'}</b> Une panne de l'ordinateur qui héberge SQL Server ferait perdre la paie.</span><a href="#" data-backup>Sauvegarder</a></div>` : ''}
     ${nonVerif ? `<div class="dnote">${icon('alert', 15)}<span><b>${nonVerif} paramètre(s) légal(aux) non vérifié(s).</b> Les bulletins calculés avec ces valeurs restent indicatifs.</span>${can('admin') ? '<a href="#" data-go="params">Contrôler</a>' : ''}</div>` : ''}
     <section class="dperiod">
       <div><div class="kl">Période de paie</div><div class="pt">${esc(nomPer)} ${perStatut}</div><div class="muted">${perTexte}</div></div>
@@ -294,6 +355,8 @@ async function pageAccueil() {
 
   document.querySelectorAll('#page [data-go]').forEach((a) => { a.onclick = (ev) => { ev.preventDefault(); if (a.dataset.go === 'paie') { state.annee = refA; state.mois = refM; } go(a.dataset.go); }; });
   const q = { 'emp-new': () => { go('employes'); guard(openEmploye)(null); } };
+  const lienSave = $('#page [data-backup]');
+  if (lienSave) lienSave.onclick = (ev) => { ev.preventDefault(); state.paramTab = 'backup'; go('params'); };
   document.querySelectorAll('#page [data-q]').forEach((b) => { b.onclick = () => q[b.dataset.q](); });
 }
 
@@ -438,8 +501,12 @@ async function pagePaie() {
   });
   if ($('#close')) $('#close').onclick = guard(async () => {
     if (!state.periode) return toast("Rien à clôturer : calculez d'abord la paie.", 'warn');
-    if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés.`, 'Clôturer', 'd'))) return;
-    await api('per:close', state.periode.Id); toast('Période clôturée.'); await loadPaie();
+    if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.`, 'Clôturer', 'd'))) return;
+    const r = await api('per:close', state.periode.Id);
+    toast(`Période clôturée : ${r.archive.count} bulletin(s) figé(s)${r.archive.version > 1 ? ` (version ${r.archive.version})` : ''}.`);
+    if (r.sauvegarde && r.sauvegarde.ok) toast('Base sauvegardée.');
+    else if (r.sauvegarde) toast(`Sauvegarde automatique non faite : ${r.sauvegarde.error}`, 'warn');
+    await loadPaie();
   });
   if ($('#ouvrir')) $('#ouvrir').onclick = guard(async () => { await api('per:open', state.annee, state.mois); toast('Période ouverte.'); await loadPaie(); });
   if ($('#aller')) $('#aller').onclick = guard(async () => {
@@ -475,7 +542,12 @@ async function loadPaie() {
   const estTravail = !!(state.periode && !state.periode.Cloturee && state.travail && state.travail.Id === state.periode.Id);
   let badge;
   if (!state.periode) badge = state.travail ? `<span class="badge warn">Non ouverte — la période ${esc(nom(state.travail))} est ouverte</span>` : '<span class="badge">Période non ouverte</span>';
-  else if (state.periode.Cloturee) badge = '<span class="badge ok">Clôturée — lecture seule</span>';
+  else if (state.periode.Cloturee) {
+    const arch = await api('per:archive', state.periode.Id).catch(() => null);
+    badge = '<span class="badge ok">Clôturée — lecture seule</span>' + (arch
+      ? ` <span class="muted" title="Les PDF de cette période sont produits à partir de la copie figée à la clôture">Bulletins figés le ${esc(fmtDate(arch.date))}${arch.version > 1 ? ` (version ${arch.version})` : ''}</span>`
+      : ' <span class="muted">Clôturée avant l\u2019archivage : PDF recalculés</span>');
+  }
   else if (estTravail) badge = `<span class="badge warn">Ouverte — ${rows.length} bulletin(s)</span>`;
   else badge = `<span class="badge">En attente — clôturez d'abord ${esc(state.travail ? nom(state.travail) : '')}</span>`;
   $('#statut').innerHTML = badge;
@@ -622,16 +694,20 @@ const KINDS = {
   trimf: { title: 'Barème TRIMF (revenu annuel)', cols: [['SalaireMin', 'Revenu annuel de', 'n'], ['SalaireMax', 'à', 'n'], ['Montant', 'TRIMF annuelle', 'n'], ['DateDebut', 'Début', 'd'], ['DateFin', 'Fin', 'd'], ['Verifie', 'Vérifié', 'b']],
     fields: [['SalaireMin', 'Revenu annuel : de (FCFA)', 'number'], ['SalaireMax', 'Revenu annuel : à (vide = sans limite)', 'number'], ['Montant', 'TRIMF annuelle (FCFA, retenue par 12e chaque mois)', 'number'], ['DateDebut', 'Date de début', 'date'], ['DateFin', 'Date de fin', 'date'], ['Verifie', 'Barème vérifié auprès de la source officielle', 'check']] },
 };
-const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['ent', 'Entreprise'], ['users', 'Utilisateurs']];
+const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['ent', 'Entreprise'], ['users', 'Utilisateurs'], ['audit', "Journal d'audit"], ['backup', 'Sauvegarde'], ['diag', 'Diagnostic']];
+const TABS_ADMIN = new Set(['users', 'audit', 'backup', 'diag']);
 
 async function pageParams() {
-  const tabs = TABS.filter(([id]) => id !== 'users' || can('admin'));
+  const tabs = TABS.filter(([id]) => !TABS_ADMIN.has(id) || can('admin'));
   if (!tabs.some(([id]) => id === state.paramTab)) state.paramTab = 'param';
   $('#page').innerHTML = `<div class="tabs">${tabs.map(([id, t]) => `<button data-tab="${id}" class="${state.paramTab === id ? 'on' : ''}">${t}</button>`).join('')}</div><div id="tabc"></div>`;
   document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { state.paramTab = b.dataset.tab; pageParams(); }; });
   if (KINDS[state.paramTab]) await tabKind(state.paramTab);
   else if (state.paramTab === 'cat' || state.paramTab === 'classe') await tabCategories(state.paramTab);
   else if (state.paramTab === 'ent') await tabEntreprise();
+  else if (state.paramTab === 'audit') await tabAudit();
+  else if (state.paramTab === 'backup') await tabSauvegarde();
+  else if (state.paramTab === 'diag') await tabDiagnostic();
   else await tabUsers();
 }
 
@@ -642,7 +718,7 @@ async function tabKind(kind) {
   const cellVal = (r, [k, , t]) => (t === 'n' ? fmt(r[k]) === '' ? '' : (kind !== 'param' || k !== 'Valeur' ? fmt(r[k]) : String(Number(r[k]))) : t === 'd' ? fmtDate(r[k]) : t === 'b' ? (r[k] ? '<span class="badge ok">Oui</span>' : '<span class="badge warn">Non</span>') : esc(r[k] == null ? '' : r[k]));
   const unverified = rows.filter((r) => !r.Verifie && !r.DateFin).length;
   $('#tabc').innerHTML = `${unverified ? `<div class="banner"><b>${unverified} valeur(s) en vigueur non vérifiée(s).</b> Ces valeurs ont été saisies à titre indicatif : contrôlez-les auprès de la DGID, de l'IPRES et de la CSS, puis cochez « vérifié ».</div>` : ''}
-    <div class="bar"><h2>${def.title}</h2><span class="sp"></span>${can('admin') ? '<button class="p" id="addk">+ Ajouter</button>' : ''}</div>
+    <div class="bar"><h2>${def.title}</h2><span class="sp"></span>${can('export') ? '<button id="fichev" title="Liste des valeurs non vérifiées, avec une colonne pour le visa du comptable">Fiche à faire valider (PDF)</button>' : ''}${can('admin') ? '<button class="p" id="addk">+ Ajouter</button>' : ''}</div>
     <div class="tw"><table><thead><tr>${def.cols.map(([, t, ty]) => `<th class="${ty === 'n' ? 'n' : ''}">${t}</th>`).join('')}<th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr>${def.cols.map((c) => `<td class="${c[2] === 'n' ? 'n' : ''}">${cellVal(r, c)}</td>`).join('')}<td class="n">${can('admin') ? `<button class="s" data-ed="${r.Id}">Modifier</button> <button class="s d" data-rm="${r.Id}">Supprimer</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="${def.cols.length + 1}" class="empty">Aucune ligne.</td></tr>`}</tbody></table></div>`;
   const edit = (r) => {
@@ -651,6 +727,7 @@ async function tabKind(kind) {
       buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => { const d = formData($('#kf')); d.Id = r ? r.Id : null; await api('params:save', kind, d); toast('Enregistré.'); pageParams(); return true; } }] });
   };
   if ($('#addk')) $('#addk').onclick = () => edit(null);
+  if ($('#fichev')) $('#fichev').onclick = guard(async () => { const r = await api('params:aValider'); if (r.saved) toast('PDF enregistré.'); });
   document.querySelectorAll('[data-ed]').forEach((b) => { b.onclick = () => edit(rows.find((r) => r.Id === Number(b.dataset.ed))); });
   document.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = guard(async () => {
     if (!(await confirmBox('Supprimer cette ligne ?', 'Supprimer', 'd'))) return;
@@ -863,16 +940,102 @@ async function tabEntreprise() {
 async function tabUsers() {
   const users = await api('users:list');
   $('#tabc').innerHTML = `<div class="bar"><h2>Utilisateurs</h2><span class="sp"></span><button class="p" id="addu">+ Nouvel utilisateur</button></div>
+    <p class="muted" style="margin:0 0 10px">Le mot de passe donné à la création ou à la réinitialisation est provisoire : l'utilisateur choisit le sien à sa connexion suivante. Après ${5} essais incorrects, la connexion est bloquée 15 minutes ; « Débloquer » la rouvre aussitôt.</p>
     <div class="tw"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
-    ${users.map((u) => `<tr><td>${esc(u.Login)}</td><td>${esc(u.NomComplet)}</td><td>${esc(ROLE_LABEL[u.Role] || u.Role)}</td><td>${u.Actif ? '<span class="badge ok">Actif</span>' : '<span class="badge err">Désactivé</span>'}</td>
+    ${users.map((u) => `<tr><td>${esc(u.Login)}</td><td>${esc(u.NomComplet)}</td><td>${esc(ROLE_LABEL[u.Role] || u.Role)}</td><td>${u.Actif ? '<span class="badge ok">Actif</span>' : '<span class="badge err">Désactivé</span>'}${u.DoitChangerMdp ? ' <span class="badge warn">Mot de passe provisoire</span>' : ''}</td>
       <td>${u.DernierLogin ? esc(String(u.DernierLogin).replace('T', ' ').slice(0, 16)) : '—'}</td>
-      <td class="n"><button class="s" data-pw="${u.Id}">Mot de passe</button> <button class="s ${u.Actif ? 'd' : ''}" data-act="${u.Id}" data-v="${u.Actif ? 0 : 1}">${u.Actif ? 'Désactiver' : 'Activer'}</button></td></tr>`).join('')}</tbody></table></div>`;
+      <td class="n"><button class="s" data-pw="${u.Id}">Réinitialiser</button> <button class="s" data-unlock="${u.Id}">Débloquer</button> <button class="s ${u.Actif ? 'd' : ''}" data-act="${u.Id}" data-v="${u.Actif ? 0 : 1}">${u.Actif ? 'Désactiver' : 'Activer'}</button></td></tr>`).join('')}</tbody></table></div>`;
   $('#addu').onclick = () => openModal({ title: 'Nouvel utilisateur', body: `<form id="uf" autocomplete="off"><div class="grid two">${inp('Identifiant *', 'Login', '', 'text', 'required')}${inp('Nom complet *', 'NomComplet', '', 'text', 'required')}
-    ${sel('Rôle', 'Role', state.info.roles.map((r) => [r, ROLE_LABEL[r] || r]), 'GESTIONNAIRE')}${inp('Mot de passe * (8 car. min.)', 'Password', '', 'password', 'required')}</div></form>`,
-  buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Créer', cls: 'p', onClick: async () => { const f = $('#uf'); if (!f.reportValidity()) return false; await api('users:create', formData(f)); toast('Utilisateur créé.'); pageParams(); return true; } }] });
+    ${sel('Rôle', 'Role', state.info.roles.map((r) => [r, ROLE_LABEL[r] || r]), 'GESTIONNAIRE')}${inp('Mot de passe provisoire *', 'Password', '', 'password', 'required')}</div><p class="muted">${esc(REGLE_MDP)}</p></form>`,
+  buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Créer', cls: 'p', onClick: async () => { const f = $('#uf'); if (!f.reportValidity()) return false; await api('users:create', formData(f)); toast('Utilisateur créé : il choisira son mot de passe à sa première connexion.'); pageParams(); return true; } }] });
   document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = guard(async () => { await api('users:setActive', Number(b.dataset.act), b.dataset.v === '1'); pageParams(); }); });
-  document.querySelectorAll('[data-pw]').forEach((b) => { b.onclick = () => openModal({ title: 'Réinitialiser le mot de passe', body: `<form id="pf" autocomplete="off">${inp('Nouveau mot de passe (8 car. min.)', 'pw', '', 'password', 'required')}</form>`,
-    buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => { const f = $('#pf'); if (!f.reportValidity()) return false; await api('users:resetPassword', Number(b.dataset.pw), f.pw.value); toast('Mot de passe modifié.'); return true; } }] }); });
+  document.querySelectorAll('[data-unlock]').forEach((b) => { b.onclick = guard(async () => { await api('users:unlock', Number(b.dataset.unlock)); toast('Connexion débloquée.'); }); });
+  document.querySelectorAll('[data-pw]').forEach((b) => { b.onclick = () => openModal({ title: 'Réinitialiser le mot de passe', body: `<form id="pf" autocomplete="off">${inp('Mot de passe provisoire', 'pw', '', 'password', 'required')}<p class="muted">${esc(REGLE_MDP)} L'utilisateur devra le changer à sa prochaine connexion.</p></form>`,
+    buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => { const f = $('#pf'); if (!f.reportValidity()) return false; await api('users:resetPassword', Number(b.dataset.pw), f.pw.value); toast('Mot de passe provisoire enregistré.'); pageParams(); return true; } }] }); });
+}
+
+// ───────────── Journal d'audit ─────────────
+const ACTION_LABEL = {
+  CONNEXION: 'Connexion', ECHEC_CONNEXION: 'Échec de connexion', CONNEXION_BLOQUEE: 'Connexion bloquée', DEBLOCAGE: 'Déblocage',
+  CREATION: 'Création', MODIFICATION: 'Modification', SUPPRESSION: 'Suppression', DESACTIVATION: 'Désactivation',
+  CLOTURE: 'Clôture', REOUVERTURE: 'Réouverture', ARCHIVAGE: 'Archivage', CALCUL: 'Calcul',
+  REINIT_MDP: 'Réinitialisation du mot de passe', CHANGEMENT_MDP: 'Changement de mot de passe', ECHEC_CHANGEMENT_MDP: 'Échec de changement de mot de passe',
+  EXPORT_PDF: 'Export PDF', EXPORT_COMPTA: 'Export comptable', EXPORT_AUDIT: "Export du journal d'audit",
+  SAUVEGARDE: 'Sauvegarde', ECHEC_SAUVEGARDE: 'Échec de sauvegarde',
+};
+async function tabAudit() {
+  const f = state.auditF || (state.auditF = { du: '', au: '', utilisateurId: '', action: '', texte: '', page: 1 });
+  const [r, users] = await Promise.all([api('audit:list', f), api('users:list')]);
+  const pages = Math.max(1, Math.ceil(r.total / r.parPage));
+  const alerte = (a) => /^ECHEC|BLOQUEE|REOUVERTURE|SUPPRESSION/.test(a);
+  $('#tabc').innerHTML = `<div class="bar"><h2>Journal d'audit</h2><span class="muted">${fmt(r.total)} action(s)</span><span class="sp"></span><button id="auditcsv">Exporter en CSV</button></div>
+    <form id="af" class="filters">
+      ${inp('Du', 'du', f.du, 'date')}${inp('Au', 'au', f.au, 'date')}
+      ${sel('Utilisateur', 'utilisateurId', [['', 'Tous']].concat(users.map((u) => [String(u.Id), u.NomComplet])), String(f.utilisateurId || ''))}
+      ${sel('Action', 'action', [['', 'Toutes']].concat(r.actions.map((a) => [a, ACTION_LABEL[a] || a])), f.action)}
+      ${inp('Rechercher', 'texte', f.texte, 'search', 'placeholder="matricule, motif, fichier…"')}
+      <button class="p" type="submit">Filtrer</button><button type="button" id="areset">Effacer</button>
+    </form>
+    <div class="tw"><table><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Objet</th><th>Détails</th></tr></thead><tbody>
+    ${r.rows.map((x) => `<tr><td style="white-space:nowrap">${esc(fmtDate(x.DateAction))} ${esc(String(x.DateAction).slice(11, 19))}</td><td>${esc(x.Utilisateur || '—')}</td>
+      <td>${alerte(x.Action) ? `<span class="badge warn">${esc(ACTION_LABEL[x.Action] || x.Action)}</span>` : esc(ACTION_LABEL[x.Action] || x.Action)}</td>
+      <td>${esc(x.Entite)}${x.EntiteId != null ? ` <span class="muted">n° ${esc(x.EntiteId)}</span>` : ''}</td><td class="wrap">${esc(x.Details || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune action pour ces critères.</td></tr>'}
+    </tbody></table></div>
+    <div class="bar pager"><span class="sp"></span><button id="aprev" ${r.page <= 1 ? 'disabled' : ''}>‹ Précédent</button><span class="muted">Page ${r.page} / ${pages}</span><button id="anext" ${r.page >= pages ? 'disabled' : ''}>Suivant ›</button></div>`;
+  $('#af').onsubmit = (ev) => { ev.preventDefault(); state.auditF = { ...formData(ev.target), page: 1 }; guard(tabAudit)(); };
+  $('#areset').onclick = () => { state.auditF = null; guard(tabAudit)(); };
+  $('#aprev').onclick = () => { f.page = Math.max(1, r.page - 1); guard(tabAudit)(); };
+  $('#anext').onclick = () => { f.page = r.page + 1; guard(tabAudit)(); };
+  $('#auditcsv').onclick = guard(async () => { const x = await api('audit:csv', f); if (x.saved) toast('Fichier CSV enregistré.'); });
+}
+
+// ───────────── Sauvegarde ─────────────
+async function tabSauvegarde() {
+  const e = await api('backup:state');
+  const taille = (o) => (o == null ? '' : o > 1048576 ? `${(o / 1048576).toFixed(1).replace('.', ',')} Mo` : `${Math.round(o / 1024)} Ko`);
+  const quand = (d) => `${fmtDate(d)} ${String(d).slice(11, 16)}`;
+  $('#tabc').innerHTML = `<div class="bar"><h2>Sauvegarde de la base</h2><span class="sp"></span><button class="p" id="bkrun" ${e.dossier ? '' : 'disabled'}>Sauvegarder maintenant</button></div>
+    ${e.droits.peutSauvegarder === false ? `<div class="banner"><b>Le compte SQL de l'application ne peut pas encore sauvegarder la base.</b> Dans SSMS, connecté en administrateur, exécutez une fois :<pre class="code">${esc(e.droits.script)}</pre></div>` : ''}
+    <div class="dcols2">
+      <section class="dcard"><div class="dch"><h3>Où sont enregistrées les sauvegardes</h3></div>
+        <form id="bkf" class="grid"><label class="f"><span>Dossier sur l'ordinateur où tourne SQL Server</span><input name="dossier" value="${esc(e.dossier || '')}" placeholder="D:\Sauvegardes\PaieGestion"></label>
+        <p class="muted" style="margin:0">${e.parDefaut && e.dossier ? 'Dossier par défaut de SQL Server. ' : ''}Le fichier est écrit par le service SQL Server : le dossier doit exister sur ce serveur et lui être accessible en écriture. Préférez un disque différent de celui de la base, ou copiez régulièrement les fichiers ailleurs (clé USB, cloud).</p>
+        <div><button type="submit">Enregistrer le dossier</button></div></form></section>
+      <section class="dcard"><div class="dch"><h3>Quand la base est sauvegardée</h3></div>
+        <ul class="plain"><li>À chaque <b>clôture de période</b>, automatiquement.</li><li>À la demande, avec « Sauvegarder maintenant ».</li><li>Un rappel s'affiche sur l'accueil après ${7} jours sans sauvegarde.</li></ul>
+        <p class="muted" style="margin:6px 0 0">Chaque fichier est vérifié par SQL Server juste après sa création.</p>
+        ${e.derniere ? `<p style="margin:10px 0 0">Dernière sauvegarde : <b>${esc(quand(e.derniere.date))}</b> (${esc(e.derniere.motif)})</p>` : '<p style="margin:10px 0 0"><span class="badge warn">Aucune sauvegarde faite depuis PaieGestion</span></p>'}</section>
+    </div>
+    <div class="bar" style="margin-top:14px"><h2 style="font-size:15px">Sauvegardes récentes</h2></div>
+    <div class="tw"><table><thead><tr><th>Date</th><th>Fichier</th><th class="n">Taille</th><th></th></tr></thead><tbody>
+    ${e.historique.rows.map((h, i) => `<tr><td style="white-space:nowrap">${esc(quand(h.Date))}</td><td class="wrap">${esc(h.Fichier)}</td><td class="n">${esc(taille(h.Taille))}</td><td class="n"><button class="s" data-rest="${i}">Restaurer…</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">Aucune sauvegarde trouvée.</td></tr>'}
+    </tbody></table></div>`;
+  $('#bkf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('backup:setFolder', ev.target.dossier.value); toast('Dossier enregistré.'); tabSauvegarde(); });
+  $('#bkrun').onclick = guard(async () => {
+    const b = $('#bkrun'); b.disabled = true; b.textContent = 'Sauvegarde en cours…';
+    try { const r = await api('backup:run'); toast(`Base sauvegardée : ${r.fichier}`); } finally { b.disabled = false; b.textContent = 'Sauvegarder maintenant'; }
+    await tabSauvegarde();
+  });
+  document.querySelectorAll('[data-rest]').forEach((b) => { b.onclick = guard(async () => {
+    const h = e.historique.rows[Number(b.dataset.rest)];
+    const script = await api('backup:restoreScript', h.Fichier);
+    openModal({ title: 'Restaurer cette sauvegarde', wide: true, body: `<p>La restauration <b>remplace toute la base</b> par son état du ${esc(quand(h.Date))}. Elle se fait dans SSMS, par un administrateur de SQL Server, PaieGestion fermé sur tous les postes. Copiez ce script, collez-le dans SSMS et exécutez-le.</p><pre class="code" id="rscript">${esc(script)}</pre>`,
+      buttons: [{ label: 'Fermer', onClick: () => true }, { label: 'Copier le script', cls: 'p', onClick: async () => { await navigator.clipboard.writeText(script); toast('Script copié.'); return false; } }] });
+  }); });
+}
+
+// ───────────── Diagnostic ─────────────
+async function tabDiagnostic() {
+  $('#tabc').innerHTML = `<div class="bar"><h2>Diagnostic de l'installation</h2><span class="sp"></span><button class="p" id="diagrun">Relancer</button></div><p class="muted">Contrôles en cours…</p>`;
+  const r = await api('diag:run');
+  const ETAT = { ok: ['ok', 'Conforme'], alerte: ['warn', 'À regarder'], erreur: ['err', 'À corriger'] };
+  const groupes = [...new Set(r.checks.map((c) => c.groupe))];
+  $('#tabc').innerHTML = `<div class="bar"><h2>Diagnostic de l'installation</h2><span class="muted">${r.resume.ok} conforme(s) · ${r.resume.alerte} à regarder · ${r.resume.erreur} à corriger</span><span class="sp"></span><button class="p" id="diagrun">Relancer</button></div>
+    <p class="muted" style="margin:0 0 10px">Contrôles faits sur votre base SQL Server, en lecture seule. Lancez-les après chaque mise à jour de PaieGestion.</p>
+    <div class="tw"><table><thead><tr><th>Domaine</th><th>Contrôle</th><th>Résultat</th><th>Détail</th></tr></thead><tbody>
+    ${groupes.map((g) => r.checks.filter((c) => c.groupe === g).map((c, i) => `<tr><td>${i ? '' : `<b>${esc(g)}</b>`}</td><td>${esc(c.libelle)}</td><td><span class="badge ${ETAT[c.etat][0]}">${ETAT[c.etat][1]}</span></td><td class="wrap">${esc(c.detail)}</td></tr>`).join('')).join('')}
+    </tbody></table></div>`;
+  $('#diagrun').onclick = guard(tabDiagnostic);
 }
 
 // ───────────── Catégories et classes professionnelles ─────────────
@@ -1290,7 +1453,7 @@ async function pageRapports() {
   try {
     state.info = await api('app:info');
     const st = await api('auth:status');
-    if (st.user) { state.user = st.user; showApp(); } else showLogin(st.needsAdmin);
+    if (st.user) { state.user = st.user; if (st.user.mustChange) showForcedChange(); else showApp(); } else showLogin(st.needsAdmin);
   } catch (e) {
     $('#root').innerHTML = `<div class="login solo"><div class="card"><h1>PaieGestion</h1><p>Impossible de démarrer.</p><div class="msg">${esc(e.message)}</div><div class="row"><button id="cfg" class="p">Configuration SQL Server</button></div></div></div>`;
     $('#cfg').onclick = () => window.paie.call('app:openSetup');

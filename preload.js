@@ -3,13 +3,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const CHANNELS = new Set([
-  'auth:status', 'auth:createAdmin', 'auth:login', 'auth:logout',
+  'auth:status', 'auth:createAdmin', 'auth:login', 'auth:logout', 'auth:changePassword',
   'emp:list', 'emp:get', 'emp:save', 'emp:deactivate', 'emp:parts',
   'rub:list', 'rub:all', 'rub:save', 'emprub:list', 'emprub:save', 'emprub:close', 'emprub:delete',
-  'per:get', 'per:open', 'per:close', 'per:ouverte', 'per:reopen', 'var:list', 'var:save', 'var:delete', 'pres:list', 'pres:save', 'pres:delete', 'cumul:list', 'cumul:save', 'cumul:delete', 'cumul:import',
+  'per:get', 'per:open', 'per:close', 'per:archive', 'per:ouverte', 'per:reopen', 'var:list', 'var:save', 'var:delete', 'pres:list', 'pres:save', 'pres:delete', 'cumul:list', 'cumul:save', 'cumul:delete', 'cumul:import',
   'paie:calculer', 'paie:journal', 'paie:detail', 'paie:pdf', 'paie:csv',
   'params:list', 'params:save', 'params:delete', 'ent:get', 'ent:save',
-  'users:list', 'users:create', 'users:setActive', 'users:resetPassword',
+  'users:list', 'users:create', 'users:setActive', 'users:resetPassword', 'users:unlock',
+  'audit:list', 'audit:csv', 'backup:state', 'backup:setFolder', 'backup:run', 'backup:restoreScript', 'backup:reminder', 'diag:run', 'params:aValider',
   'cat:list', 'cat:save',
   'conge:types', 'conge:typeSave', 'conge:list', 'conge:jours', 'conge:save', 'conge:statut', 'conge:delete', 'conge:soldes', 'conge:soldeInit',
   'compta:ecritures', 'compta:reverser', 'compta:plan', 'compta:planSave', 'compta:rubriques', 'compta:rubSave', 'compta:params', 'compta:paramSave',

@@ -6,7 +6,10 @@
  * L'hôte fournit handle(canal, droit, fonction) et l'environnement E (base, utilisateur, enregistrement de fichiers…).
  */
 const repo = require('./repo');
-const { verifyPassword, hashPassword, Throttle } = require('./auth');
+const { verifyPassword, hashPassword, Throttle, BLOCAGE, INACTIVITE_MS } = require('./auth');
+const archive = require('./archive');
+const sauvegarde = require('./sauvegarde');
+const diagnostic = require('./diagnostic');
 const { calcParts } = require('./parts');
 const conges = require('./conges');
 const { bulletinsDocument } = require('./bulletin');
@@ -19,11 +22,19 @@ const PERMS = {
   COMPTABLE: ['read', 'export'],
   LECTEUR: ['read'],
 };
-/** Fabrique la fonction de contrôle des droits à partir de l'utilisateur courant. */
-function makeNeed(getUser) {
+const MDP_A_CHANGER = 'Changement de mot de passe obligatoire : choisissez un nouveau mot de passe pour continuer.';
+/**
+ * Fabrique la fonction de contrôle des droits à partir de l'utilisateur courant.
+ * Ferme aussi la session après INACTIVITE_MS sans action, et bloque tout tant qu'un mot de passe imposé n'est pas changé.
+ */
+function makeNeed(getUser, clearUser = () => {}, { idleMs = INACTIVITE_MS, now = () => Date.now() } = {}) {
   return (perm) => {
     const u = getUser();
     if (!u) throw new Error('Session expirée : reconnectez-vous.');
+    const t = now();
+    if (u.vu && t - u.vu > idleMs) { clearUser(); throw new Error('Session expirée après 30 minutes d\'inactivité : reconnectez-vous.'); }
+    u.vu = t;
+    if (u.mustChange) throw new Error(MDP_A_CHANGER);
     if (!(PERMS[u.role] || []).includes(perm)) throw new Error('Droits insuffisants pour cette action.');
   };
 }
@@ -46,20 +57,34 @@ function registerApi(handle, E) {
 
   handle('auth:login', null, async ({ login, password } = {}) => {
     const key = String(login || '').toLowerCase();
+    const loginTxt = String(login || '').slice(0, 50);
     throttle.check(key);
-    const u = (await db.query(`SELECT u.Id, u.Login, u.NomComplet, u.MotDePasseHash, u.Sel, u.Actif, r.Code AS Role
+    if (await repo.connexionBloquee(db, loginTxt, BLOCAGE)) {
+      await repo.audit(db, null, 'CONNEXION_BLOQUEE', 'Utilisateur', null, `login=${loginTxt}`);
+      throw new Error(`Connexion bloquée après ${BLOCAGE.echecs} essais incorrects. Réessayez dans ${BLOCAGE.minutes} minutes, ou demandez à un administrateur de débloquer le compte.`);
+    }
+    const u = (await db.query(`SELECT u.Id, u.Login, u.NomComplet, u.MotDePasseHash, u.Sel, u.Actif, u.DoitChangerMdp, r.Code AS Role
       FROM paie.Utilisateur u JOIN paie.Role r ON r.Id = u.RoleId WHERE u.Login = @l`, { l: String(login || '') }))[0];
     const ref = u || { MotDePasseHash: DUMMY.hash, Sel: DUMMY.salt };      // temps constant même si l'identifiant n'existe pas
     const good = verifyPassword(password, ref.MotDePasseHash, ref.Sel) && u && u.Actif;
     if (!good) {
       throttle.fail(key);
-      await repo.audit(db, u ? { id: u.Id } : null, 'ECHEC_CONNEXION', 'Utilisateur', u ? u.Id : null, `login=${String(login || '').slice(0, 50)}`);
+      await repo.audit(db, u ? { id: u.Id } : null, 'ECHEC_CONNEXION', 'Utilisateur', u ? u.Id : null, `login=${loginTxt}`);
       throw new Error('Identifiant ou mot de passe incorrect.');
     }
     throttle.ok(key);
-    E.setUser({ id: u.Id, login: u.Login, nom: u.NomComplet, role: u.Role });
+    E.setUser({ id: u.Id, login: u.Login, nom: u.NomComplet, role: u.Role, mustChange: !!u.DoitChangerMdp, vu: Date.now() });
     await db.query('UPDATE paie.Utilisateur SET DernierLogin = SYSDATETIME() WHERE Id = @id', { id: u.Id });
     await repo.audit(db, E.user(), 'CONNEXION', 'Utilisateur', u.Id, null);
+    return E.user();
+  });
+
+  /** Changement de son propre mot de passe (aussi quand il est imposé : aucun autre droit n'est demandé). */
+  handle('auth:changePassword', null, async ({ ancien, nouveau } = {}) => {
+    const u = E.user();
+    if (!u) throw new Error('Session expirée : reconnectez-vous.');
+    await repo.changePassword(db, u, ancien, nouveau);
+    u.mustChange = false; u.vu = Date.now();
     return E.user();
   });
 
@@ -81,7 +106,14 @@ function registerApi(handle, E) {
 
   handle('per:get', 'read', (annee, mois) => repo.findPeriode(db, annee, mois));
   handle('per:open', 'paie', (annee, mois) => repo.getOrCreatePeriode(db, annee, mois));
-  handle('per:close', 'paie', (id) => repo.cloturerPeriode(db, Number(id), E.user()));
+  handle('per:close', 'paie', async (id) => {
+    const a = await archive.cloturerEtArchiver(db, Number(id), E.user());
+    // Sauvegarde automatique après la clôture : un échec (droits, dossier) n'annule pas la clôture, il est signalé.
+    let save = null;
+    try { save = { ok: true, ...(await sauvegarde.sauvegarder(db, E.user(), 'clôture')) }; } catch (e) { save = { ok: false, error: e.message }; }
+    return { archive: a, sauvegarde: save };
+  });
+  handle('per:archive', 'read', (id) => archive.etatArchive(db, Number(id)));
   handle('per:ouverte', 'read', () => repo.periodeOuverte(db));
   handle('per:reopen', 'admin', (id, motif) => repo.rouvrirPeriode(db, Number(id), motif, E.user()));
   handle('var:list', 'read', (periodeId) => repo.listVariables(db, Number(periodeId)));
@@ -103,6 +135,21 @@ function registerApi(handle, E) {
   });
 
   handle('paie:pdf', 'export', async (periodeId, bulletinId) => {
+    // Période clôturée : le bulletin est délivré tel qu'il a été figé à la clôture (empreinte contrôlée)
+    const per = (await db.query('SELECT Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Id=@id', { id: Number(periodeId) }))[0];
+    if (per && per.Cloturee) {
+      const doc = await archive.documentArchive(db, Number(periodeId), bulletinId ? Number(bulletinId) : null);
+      if (doc) {
+        const mm = String(per.Mois).padStart(2, '0');
+        let nom = `Bulletins_${per.Annee}-${mm}.pdf`;
+        if (bulletinId) {
+          const m = (await db.query('SELECT e.Matricule FROM paie.BulletinPaie b JOIN paie.Employe e ON e.Id = b.EmployeId WHERE b.Id=@b', { b: Number(bulletinId) }))[0];
+          nom = `Bulletin_${m ? m.Matricule : bulletinId}_${per.Annee}-${mm}.pdf`;
+        }
+        await repo.audit(db, E.user(), 'EXPORT_PDF', 'PeriodePaie', Number(periodeId), `${nom} (archive version ${doc.version})`);
+        return E.deliverPdf(doc.html, nom);
+      }
+    }
     const data = await repo.getBulletins(db, Number(periodeId), bulletinId ? Number(bulletinId) : null);
     if (!data.bulletins.length) throw new Error('Aucun bulletin : calculez la paie avant de générer les PDF.');
     const { Annee, Mois } = data.periode;
@@ -200,6 +247,32 @@ function registerApi(handle, E) {
   handle('users:create', 'admin', (d) => repo.createUser(db, d, E.user()));
   handle('users:setActive', 'admin', (id, actif) => repo.setUserActive(db, Number(id), !!actif, E.user()));
   handle('users:resetPassword', 'admin', (id, pw) => repo.resetPassword(db, Number(id), pw, E.user()));
+  handle('users:unlock', 'admin', (id) => repo.debloquerUtilisateur(db, Number(id), E.user()));
+
+  // ── Journal d'audit (administrateur)
+  handle('audit:list', 'admin', (f) => repo.listAudit(db, f || {}));
+  handle('audit:csv', 'admin', async (f) => {
+    const rows = (await repo.listAudit(db, { ...(f || {}), page: 1, parPage: 50000 })).rows;
+    if (!rows.length) throw new Error('Aucune action à exporter pour ces critères.');
+    const lines = [['Date', 'Utilisateur', 'Action', 'Objet', 'N°', 'Détails'].map(csvCell).join(';')]
+      .concat(rows.map((r) => [String(r.DateAction).replace('T', ' ').slice(0, 19), r.Utilisateur || '', r.Action, r.Entite, r.EntiteId == null ? '' : r.EntiteId, r.Details || ''].map(csvCell).join(';')));
+    await repo.audit(db, E.user(), 'EXPORT_AUDIT', 'JournalAudit', null, `${rows.length} ligne(s)`);
+    return E.saveFile(`Journal_audit_${new Date().toISOString().slice(0, 10)}.csv`, [{ name: 'CSV', extensions: ['csv'] }], '\uFEFF' + lines.join('\r\n'));
+  });
+
+  // ── Sauvegarde (administrateur)
+  handle('backup:state', 'admin', () => sauvegarde.etat(db));
+  handle('backup:setFolder', 'admin', (dossier) => sauvegarde.definirDossier(db, dossier, E.user()));
+  handle('backup:run', 'admin', () => sauvegarde.sauvegarder(db, E.user(), 'manuelle'));
+  handle('backup:restoreScript', 'admin', (fichier) => sauvegarde.scriptRestauration(db, fichier));
+  handle('backup:reminder', 'read', () => sauvegarde.rappel(db));
+
+  // ── Diagnostic de l'installation (administrateur) et paramètres à faire valider
+  handle('diag:run', 'admin', () => diagnostic.executer(db));
+  handle('params:aValider', 'export', async () => {
+    const ent = await rapportsRepo.getEntreprise(db);
+    return E.deliverPdf(await diagnostic.ficheValidation(db, ent), `Parametres_a_valider_${new Date().toISOString().slice(0, 10)}.pdf`);
+  });
 
   handle('app:info', null, async () => {
     const c = db.cfg;
