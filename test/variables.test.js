@@ -47,6 +47,8 @@ function fakeDb({ deja = 0, affectation = null } = {}) {
       if (/COUNT\(\*\) AS n FROM paie\.VariablePaie/.test(sql)) return [{ n: deja }];
       if (/SELECT Annee, Mois FROM paie\.PeriodePaie/.test(sql)) return [{ Annee: 2026, Mois: 11 }];
       if (/FROM paie\.EmployeRubrique er/.test(sql)) return affectation ? [affectation] : [];
+      if (/SELECT ModeCalcul, Libelle FROM paie\.Rubrique/.test(sql)) return [{ ModeCalcul: p.r === 9 ? 'HEURES' : 'VARIABLE', Libelle: p.r === 9 ? 'Heures supplémentaires +15 %' : 'Prime' }];
+      if (/INSERT INTO paie\.VariablePaie/.test(sql)) { calls.insert = p; return []; }
       return [];
     },
   };
@@ -64,4 +66,13 @@ test('saveVariable : signale que la variable remplace le montant affecté', asyn
 test('saveVariable : rubrique non affectée → rien à signaler', async () => {
   const r = await repo.saveVariable(fakeDb(), { PeriodeId: 1, EmployeId: 7, RubriqueId: 2, Montant: 10000 }, null);
   assert.equal(r.remplace, null);
+});
+
+test('saveVariable : heures supplémentaires saisies en heures (quantité, sans montant)', async () => {
+  const db = fakeDb();
+  await assert.rejects(() => repo.saveVariable(db, { PeriodeId: 1, EmployeId: 7, RubriqueId: 9, Quantite: 0 }, null), /nombre d'heures/);
+  await assert.rejects(() => repo.saveVariable(db, { PeriodeId: 1, EmployeId: 7, RubriqueId: 9, Quantite: 400 }, null), /nombre d'heures/);
+  await repo.saveVariable(db, { PeriodeId: 1, EmployeId: 7, RubriqueId: 9, Quantite: 6.5, Montant: 99999 }, null);
+  assert.equal(db.calls.insert.q, 6.5);
+  assert.equal(db.calls.insert.m, null);
 });

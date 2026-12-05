@@ -85,6 +85,7 @@ test('diagnostic : chaque contrôle donne un état ; une erreur SQL n\'arrête p
       if (/ProductVersion/.test(sql)) return [{ v: '16.0.1000.6', e: 'Express Edition', b: 'PaieGestion', c: 'paie_app' }];
       if (/db_datareader/.test(sql)) return [{ rd: 1, wr: 1, ow: 0 }];
       if (/db_backupoperator/.test(sql)) return [{ bo: 0, ow: 0, sa: 0 }];
+      if (/COL_LENGTH\(N'paie\.Contrat', N'Motif'\)/.test(sql)) return [{ a: 1, b: 1, c: 1, d: 2 }];
       if (/OBJECT_ID\(N'paie\.ArchiveBulletin'/.test(sql)) return [{ a: 1, b: 1, c: 1 }];
       if (/ParametreLegal WHERE Verifie=0/.test(sql)) return [{ p: 3, i: 0, t: 6 }];
       if (/FROM paie\.ArchiveBulletin a JOIN/.test(sql)) return [];
@@ -100,6 +101,7 @@ test('diagnostic : chaque contrôle donne un état ; une erreur SQL n\'arrête p
   const r = await diagnostic.executer(db);
   const etat = (l) => r.checks.find((c) => c.libelle === l).etat;
   assert.equal(etat('Serveur SQL'), 'ok');
+  assert.equal(etat('Mise à jour du schéma'), 'ok');
   assert.equal(etat('Sauvegarde de la base'), 'alerte');
   assert.equal(etat('Valeurs à faire valider'), 'alerte');
   assert.equal(etat('Périodes clôturées sans archive'), 'alerte');

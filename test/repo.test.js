@@ -41,6 +41,7 @@ function fakeDb(cumulsPrec = [], employe = {}, lignesUnion = null, presences = [
     if (/DELETE FROM paie\.BulletinPaie/.test(sql)) return [];
     if (/INSERT INTO paie\.BulletinPaie/.test(sql)) { inserted.bulletins.push(p); return [{ Id: 99 }]; }
     if (/INSERT INTO paie\.LigneBulletin/.test(sql)) { inserted.lignes.push(p); return []; }
+    if (/FROM paie\.Acompte/.test(sql)) return [];
     throw new Error('Requête inattendue : ' + sql.slice(0, 80));
   };
   return {

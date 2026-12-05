@@ -56,6 +56,7 @@ const MIGRATION05 = path.join(__dirname, '..', '..', 'sql', 'migration_05.sql');
 const MIGRATION07 = path.join(__dirname, '..', '..', 'sql', 'migration_07.sql');
 const MIGRATION06 = path.join(__dirname, '..', '..', 'sql', 'migration_06.sql');
 const MIGRATION08 = path.join(__dirname, '..', '..', 'sql', 'migration_08.sql');
+const MIGRATION09 = path.join(__dirname, '..', '..', 'sql', 'migration_09.sql');
 
 /** Crée les tables/colonnes des congés, catégories et comptabilité si elles manquent (nécessite le droit de créer des tables). */
 async function ensureMigration02(db) {
@@ -148,6 +149,24 @@ async function ensureMigration08(db) {
   } catch (e) {
     throw new Error("Une mise à jour de la base est nécessaire (archives des bulletins et sécurité). Dans SSMS : sélectionnez la base « " + db.cfg.database +
       " », ouvrez le fichier « migration_08.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 09 (avenants, heures supplémentaires, rappels, acomptes). */
+async function migration09Ok(db) {
+  const r = (await db.query(`SELECT COL_LENGTH(N'paie.Contrat', N'Motif') AS a, COL_LENGTH(N'paie.Rubrique', N'Majoration') AS b,
+    OBJECT_ID(N'paie.Acompte', N'U') AS c, (SELECT COUNT(*) FROM paie.Rubrique WHERE Code IN (N'HS_15', N'RAPPEL_SAL')) AS d`))[0];
+  return r.a != null && r.b != null && r.c != null && Number(r.d) === 2;
+}
+
+/** Compléments de paie : historique des contrats, heures supplémentaires en heures, rappels de salaire, acomptes. */
+async function ensureMigration09(db) {
+  if (await migration09Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION09, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (avenants, heures supplémentaires, acomptes). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_09.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
   }
 }
 
@@ -275,6 +294,7 @@ WHERE b.DateFin IS NULL AND b.Verifie = 0;
   await ensureMigration06(db);
   await ensureMigration07(db);
   await ensureMigration08(db);
+  await ensureMigration09(db);
 }
 
-module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };
+module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, ensureMigration09, migration09Ok, MIGRATION09, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };

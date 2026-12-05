@@ -10,6 +10,8 @@ const { verifyPassword, hashPassword, Throttle, BLOCAGE, INACTIVITE_MS } = requi
 const archive = require('./archive');
 const sauvegarde = require('./sauvegarde');
 const diagnostic = require('./diagnostic');
+const complements = require('./complements');
+const importation = require('./importation');
 const { calcParts } = require('./parts');
 const conges = require('./conges');
 const { bulletinsDocument } = require('./bulletin');
@@ -242,6 +244,24 @@ function registerApi(handle, E) {
   handle('params:delete', 'admin', (kind, id) => repo.deleteRow(db, kind, id, E.user()));
   handle('ent:get', 'read', () => repo.getEntreprise(db));
   handle('ent:save', 'admin', (d) => repo.saveEntreprise(db, d, E.user()));
+
+  // ── Rappels de salaire, acomptes, du net au brut
+  handle('contrat:rappel', 'read', (employeId) => complements.calculerRappel(db, Number(employeId)));
+  handle('contrat:rappelAppliquer', 'paie', (employeId) => complements.appliquerRappel(db, Number(employeId), E.user()));
+  handle('acompte:list', 'read', (periodeId) => complements.listAcomptes(db, Number(periodeId)));
+  handle('acompte:save', 'paie', (d) => complements.saveAcompte(db, d || {}, E.user()));
+  handle('acompte:delete', 'paie', (id) => complements.deleteAcompte(db, Number(id), E.user()));
+  handle('acompte:recu', 'export', async (id) => E.deliverPdf(await complements.recuAcompte(db, Number(id)), `Recu_acompte_${Number(id)}.pdf`));
+  handle('simu:netBrut', 'read', (d) => complements.brutDepuisNet(db, d || {}));
+
+  // ── Importation Excel / CSV
+  handle('import:modele', 'read', (type) => {
+    const t = importation.TYPES[type];
+    if (!t) throw new Error("Type d'import inconnu.");
+    return E.saveFile(`Modele_import_${type}.csv`, [{ name: 'CSV', extensions: ['csv'] }], t.modele());
+  });
+  handle('import:analyser', 'write', (type, nom, base64) => { if (type === 'variables') E.need('paie'); return importation.analyser(db, type, nom, base64); });
+  handle('import:executer', 'write', (type, nom, base64) => { if (type === 'variables') E.need('paie'); return importation.importer(db, type, nom, base64, E.user()); });
 
   handle('users:list', 'admin', () => repo.listUsers(db));
   handle('users:create', 'admin', (d) => repo.createUser(db, d, E.user()));
