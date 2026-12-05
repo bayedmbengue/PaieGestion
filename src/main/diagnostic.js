@@ -4,7 +4,7 @@
  * paramètres à valider, intégrité des bulletins archivés, sauvegarde, cohérence des données.
  * Lecture seule : aucune donnée n'est modifiée.
  */
-const { migration08Ok } = require('./migrate');
+const { migration08Ok, migration09Ok } = require('./migrate');
 const archive = require('./archive');
 const sauvegarde = require('./sauvegarde');
 const { reportToHtml } = require('./rapports');
@@ -46,8 +46,11 @@ async function executer(db) {
   });
 
   await push('Base de données', 'Mise à jour du schéma', async () => {
-    const ok = await migration08Ok(db);
-    return { etat: ok ? 'ok' : 'erreur', detail: ok ? 'Toutes les mises à jour (migrations 02 à 08) sont appliquées.' : 'La migration 08 n\'est pas appliquée : exécutez sql/migration_08.sql dans SSMS.' };
+    const manque = [];
+    if (!(await migration08Ok(db))) manque.push('08');
+    if (!(await migration09Ok(db))) manque.push('09');
+    return manque.length ? { etat: 'erreur', detail: `Migration(s) non appliquée(s) : ${manque.join(', ')}. Exécutez les fichiers sql/migration_${manque.join('.sql, sql/migration_')}.sql dans SSMS.` }
+      : { etat: 'ok', detail: 'Toutes les mises à jour (migrations 02 à 09) sont appliquées.' };
   });
 
   await push('Paramètres légaux', 'Valeurs à faire valider', async () => {

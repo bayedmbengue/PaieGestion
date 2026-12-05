@@ -125,3 +125,12 @@ ul.plain{margin:0;padding-left:18px;line-height:1.7;font-size:13px}
 button.who{border:0;background:transparent;padding:4px 8px;border-radius:8px;text-align:left;cursor:pointer;color:inherit;font:inherit}
 button.who:hover{background:#F0F5F3}
 .card a{color:var(--brand);text-decoration:none;font-weight:500} .card a:hover{text-decoration:underline}
+/* Phase 2 : avenant, import */
+.avenant{margin:12px 0;padding:12px 14px;border:1px solid #F0D79A;border-left:3px solid #D99A0B;background:#FFFBF0;border-radius:8px;font-size:13px}
+.avenant .radio{display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:13px;cursor:pointer} .avenant .radio input{margin-top:3px}
+.avenant .grid{margin:4px 0 4px 24px}
+.banner.okb{background:#EAF7F1;border-color:#B9E2CF;color:#0B5A41}
+.foot a{color:#DDF5EA}
+.avenant label.radio{display:flex;flex-direction:row;justify-content:flex-start;align-items:flex-start;gap:8px;text-align:left;font-weight:400}
+.avenant label.radio input{width:auto;flex:0 0 auto;margin:3px 0 0;height:auto}
+.dlg a{color:var(--brand);font-weight:500}

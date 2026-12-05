@@ -40,6 +40,7 @@ test('bulletin de référence reproduit par le flux complet', async () => {
     if (/DELETE FROM paie\.BulletinPaie/.test(sql)) return [];
     if (/INSERT INTO paie\.BulletinPaie/.test(sql)) { inserted.bulletins.push(p); return [{ Id: 1 }]; }
     if (/INSERT INTO paie\.LigneBulletin/.test(sql)) { inserted.lignes.push(p); return []; }
+    if (/FROM paie\.Acompte/.test(sql)) return [];
     throw new Error('Requête inattendue : ' + sql.slice(0, 80));
   };
   const db = { query: async () => [{ n: 0 }], tx: async (fn) => fn(run) };
