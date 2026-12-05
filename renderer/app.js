@@ -228,75 +228,72 @@ async function pageAccueil() {
   const nonVerif = paramsR.ok ? ['param', 'ir', 'trimf'].reduce((n, k) => n + (paramsR.v[k] || []).filter((r) => !r.Verifie && !r.DateFin).length, 0) : 0;
   const cadres = emps.filter((e) => e.EstCadre).length;
 
-  const heure = now.getHours();
-  const salut = heure < 13 ? 'Bonjour' : heure < 18 ? 'Bon après-midi' : 'Bonsoir';
-  const prenom = String(state.user.nom || '').split(/\s+/)[0];
   const dateLongue = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(now);
   const entreprise = entR.ok && entR.v ? entR.v.Nom : '';
+  const fcfa = (k) => (rows.length ? fmt(sum(k)) : '—');
 
   // État de la période de paie et action proposée
-  let perEtat, perAction = '';
+  let perStatut, perTexte, perAction;
   if (travail) {
-    perEtat = rows.length
-      ? `<span class="badge warn">Ouverte</span> ${rows.length} bulletin(s) calculé(s) sur ${emps.length} employé(s) actif(s)`
-      : '<span class="badge warn">Ouverte</span> aucun bulletin calculé pour le moment';
-    perAction = can('paie') ? (rows.length ? 'Vérifier et clôturer' : 'Calculer la paie') : 'Voir la paie';
+    perStatut = '<span class="badge warn">Ouverte</span>';
+    perTexte = rows.length ? `${rows.length} bulletin(s) calculé(s) sur ${emps.length} employé(s) actif(s)` : 'Aucun bulletin calculé pour le moment';
+    perAction = can('paie') ? (rows.length ? 'Vérifier et clôturer' : 'Calculer la paie') : 'Consulter la paie';
   } else if (per && per.Cloturee) {
-    perEtat = '<span class="badge ok">Clôturée</span> aucune période n\'est ouverte';
-    perAction = 'Voir la paie';
+    perStatut = '<span class="badge ok">Clôturée</span>';
+    perTexte = `${rows.length} bulletin(s) · aucune période n'est ouverte`;
+    perAction = 'Consulter la paie';
   } else {
-    perEtat = '<span class="badge">Non ouverte</span> aucune période de paie n\'est ouverte';
-    perAction = can('paie') ? 'Préparer la paie' : 'Voir la paie';
+    perStatut = '<span class="badge">Non ouverte</span>';
+    perTexte = "Aucune période de paie n'est ouverte";
+    perAction = can('paie') ? 'Préparer la paie' : 'Consulter la paie';
   }
-  const etapes = [
-    ['Période ouverte', !!per],
-    ['Paie calculée', rows.length > 0],
-    ['Période clôturée', !!(per && per.Cloturee)],
-  ];
+  const etapes = [['Ouverture', !!per], ['Calcul', rows.length > 0], ['Clôture', !!(per && per.Cloturee)]];
 
-  const kpi = (label, value, sub, cls = '') => `<div class="dk ${cls}"><div class="kl">${label}</div><div class="kv">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</div>`;
-  const raccourcis = [
-    can('write') && ['emp-new', 'plus', 'Nouvel employé', 'Créer une fiche'],
-    can('paie') && ['go-paie', 'play', 'Paie du mois', 'Variables, calcul, bulletins'],
-    can('write') && ['go-conges', 'calendar', 'Congé / absence', 'Saisir une demande'],
-    ['go-rapports', 'chart', 'Rapports', 'Journal, états, cumuls'],
-    can('export') && ['go-declarations', 'file', 'Déclarations', 'IR, IPRES, CSS'],
-  ].filter(Boolean);
+  const kpi = (label, value, sub, unit = '') => `<div class="dk"><div class="kl">${label}</div><div class="kv">${value}${unit && value !== '—' ? ` <small>${unit}</small>` : ''}</div><div class="ks">${sub}</div></div>`;
+  const synth = [
+    ['Salaire brut', 'Brut'], ['Cotisations salariales', 'TotalCotisSalariales', true], ['Impôt sur le revenu (IR)', 'ImpotRevenu', true],
+    ['TRIMF', 'TRIMF', true], ['Autres retenues', 'AutresRetenues', true],
+  ];
+  const ligneConge = (c, detail) => `<tr><td><b>${esc(c.Nom)}</b> ${esc(c.Prenom)}</td><td class="muted">${esc(c.Type)}</td><td class="n muted">${detail}</td></tr>`;
 
   $('#page').innerHTML = `<div class="dash">
-    <div class="hello"><div><h1>${salut}${prenom ? ', ' + esc(prenom) : ''}</h1>
-      <p class="muted">${esc(dateLongue.charAt(0).toUpperCase() + dateLongue.slice(1))}${entreprise ? ' · ' + esc(entreprise) : ''}</p></div></div>
-    ${nonVerif ? `<div class="banner">${icon('alert', 16)} <span><b>${nonVerif} paramètre(s) légal(aux) non vérifié(s).</b> Les bulletins calculés avec ces valeurs restent indicatifs.${can('admin') ? ' <a href="#" data-go="params">Contrôler les paramètres</a>' : ''}</span></div>` : ''}
-    <section class="period">
-      <div class="pinfo"><div class="kl">Période de paie</div><h2>${esc(nomPer)}</h2><p>${perEtat}</p>
-        <ol class="steps">${etapes.map(([t, ok], i) => `<li class="${ok ? 'done' : ''}"><span>${ok ? '✓' : i + 1}</span>${t}</li>`).join('')}</ol></div>
-      <button class="p" data-go="paie">${esc(perAction)} ${icon('arrow', 16)}</button>
+    <div class="dhead"><div><h1>Tableau de bord</h1>
+      <p>${esc(dateLongue.charAt(0).toUpperCase() + dateLongue.slice(1))}${entreprise ? ' · ' + esc(entreprise) : ''}</p></div>
+      <span class="sp"></span>
+      ${can('write') ? `<button data-q="emp-new">${icon('plus', 15)} Nouvel employé</button>` : ''}
+      <button class="p" data-go="paie">${esc(perAction)}</button></div>
+    ${nonVerif ? `<div class="dnote">${icon('alert', 15)}<span><b>${nonVerif} paramètre(s) légal(aux) non vérifié(s).</b> Les bulletins calculés avec ces valeurs restent indicatifs.</span>${can('admin') ? '<a href="#" data-go="params">Contrôler</a>' : ''}</div>` : ''}
+    <section class="dperiod">
+      <div><div class="kl">Période de paie</div><div class="pt">${esc(nomPer)} ${perStatut}</div><div class="muted">${perTexte}</div></div>
+      <ol class="steps">${etapes.map(([t, ok], i) => `<li class="${ok ? 'done' : ''}"><span>${ok ? '✓' : i + 1}</span>${t}</li>`).join('<li class="sep" aria-hidden="true"></li>')}</ol>
     </section>
     <div class="dkpis">
-      ${kpi('Effectif actif', fmt(emps.length), `${cadres} cadre(s) · ${emps.length - cadres} non-cadre(s)`)}
-      ${kpi('Masse salariale brute', rows.length ? fmt(sum('Brut')) + ' <small>FCFA</small>' : '—', rows.length ? esc(nomPer) : 'Paie non calculée')}
-      ${kpi('Net à payer', rows.length ? fmt(sum('Net')) + ' <small>FCFA</small>' : '—', rows.length ? `${rows.length} bulletin(s)` : 'Paie non calculée', 'ok')}
-      ${kpi('Coût employeur', rows.length ? fmt(sum('CoutEmployeur')) + ' <small>FCFA</small>' : '—', rows.length ? `dont ${fmt(sum('TotalCotisPatronales'))} de charges` : 'Paie non calculée')}
+      ${kpi('Effectif actif', fmt(emps.length), `${cadres} cadre(s), ${emps.length - cadres} non-cadre(s)`)}
+      ${kpi('Masse salariale brute', fcfa('Brut'), rows.length ? esc(nomPer) : 'Paie non calculée', 'FCFA')}
+      ${kpi('Net à payer', fcfa('Net'), rows.length ? `${rows.length} bulletin(s)` : 'Paie non calculée', 'FCFA')}
+      ${kpi('Coût employeur', fcfa('CoutEmployeur'), rows.length ? `Charges patronales : ${fmt(sum('TotalCotisPatronales'))}` : 'Paie non calculée', 'FCFA')}
     </div>
-    <div class="dcols">
-      <section class="dcard"><div class="dch"><h3>Demandes de congé en attente</h3><span class="badge ${attente.length ? 'warn' : 'ok'}">${attente.length}</span><span class="sp"></span><a href="#" data-go="conges">Tout voir</a></div>
-        ${attente.length ? `<ul class="dlist">${attente.slice(0, 5).map((c) => `<li><span class="avatar sm">${esc(initials(`${c.Prenom} ${c.Nom}`))}</span><span><b>${esc(c.Nom)} ${esc(c.Prenom)}</b><small>${esc(c.Type)} · du ${fmtDate(c.DateDebut)} au ${fmtDate(c.DateFin)}</small></span><span class="n muted">${esc(String(c.NombreJours).replace('.', ','))} j</span></li>`).join('')}</ul>${attente.length > 5 ? `<p class="more muted">et ${attente.length - 5} autre(s)…</p>` : ''}`
-          : `<p class="dempty">${attenteR.ok ? 'Aucune demande à traiter.' : 'Impossible de charger les congés.'}</p>`}</section>
-      <section class="dcard"><div class="dch"><h3>Absents aujourd'hui</h3><span class="badge">${absents.length}</span></div>
-        ${absents.length ? `<ul class="dlist">${absents.slice(0, 5).map((c) => `<li><span class="avatar sm">${esc(initials(`${c.Prenom} ${c.Nom}`))}</span><span><b>${esc(c.Nom)} ${esc(c.Prenom)}</b><small>${esc(c.Type)} · retour après le ${fmtDate(c.DateFin)}</small></span></li>`).join('')}</ul>`
-          : `<p class="dempty">${approuvesR.ok ? 'Tout le monde est présent.' : 'Impossible de charger les absences.'}</p>`}</section>
-      <section class="dcard"><div class="dch"><h3>Raccourcis</h3></div>
-        <div class="quick">${raccourcis.map(([id, ic, t, s]) => `<button data-q="${id}">${icon(ic)}<span><b>${t}</b><small>${s}</small></span></button>`).join('')}</div></section>
+    <div class="dgrid">
+      <section class="dcard"><div class="dch"><h3>Synthèse de la paie — ${esc(nomPer)}</h3><span class="sp"></span><a href="#" data-go="paie">Journal de paie</a></div>
+        ${rows.length ? `<table class="dtab"><tbody>
+          ${synth.map(([l, k, moins]) => `<tr><td>${l}</td><td class="n">${moins ? '− ' : ''}${fmt(sum(k))}</td></tr>`).join('')}
+          <tr class="dtot"><td>Net à payer</td><td class="n">${fmt(sum('Net'))}</td></tr>
+          <tr><td>Charges patronales</td><td class="n">${fmt(sum('TotalCotisPatronales'))}</td></tr>
+          <tr class="dtot"><td>Coût total employeur</td><td class="n">${fmt(sum('CoutEmployeur'))}</td></tr>
+        </tbody></table><p class="dfoot">Montants en FCFA · ${rows.length} bulletin(s)</p>`
+          : `<p class="dempty">${jr.ok ? `Aucun bulletin pour ${esc(nomPer)}.` : 'Impossible de charger la paie.'}</p>`}</section>
+      <div class="dstack">
+        <section class="dcard"><div class="dch"><h3>Congés en attente de validation</h3><span class="dcount">${attente.length}</span><span class="sp"></span>${attente.length ? '<a href="#" data-go="conges">Traiter</a>' : ''}</div>
+          ${attente.length ? `<table class="dtab"><tbody>${attente.slice(0, 5).map((c) => ligneConge(c, `${fmtDate(c.DateDebut)} → ${fmtDate(c.DateFin)}`)).join('')}</tbody></table>${attente.length > 5 ? `<p class="dfoot">et ${attente.length - 5} autre(s) demande(s)</p>` : ''}`
+            : `<p class="dempty">${attenteR.ok ? 'Aucune demande en attente.' : 'Impossible de charger les congés.'}</p>`}</section>
+        <section class="dcard"><div class="dch"><h3>Absents aujourd'hui</h3><span class="dcount">${absents.length}</span></div>
+          ${absents.length ? `<table class="dtab"><tbody>${absents.slice(0, 5).map((c) => ligneConge(c, `jusqu'au ${fmtDate(c.DateFin)}`)).join('')}</tbody></table>`
+            : `<p class="dempty">${approuvesR.ok ? 'Aucune absence aujourd’hui.' : 'Impossible de charger les absences.'}</p>`}</section>
+      </div>
     </div></div>`;
 
   document.querySelectorAll('#page [data-go]').forEach((a) => { a.onclick = (ev) => { ev.preventDefault(); if (a.dataset.go === 'paie') { state.annee = refA; state.mois = refM; } go(a.dataset.go); }; });
-  const q = {
-    'emp-new': () => { go('employes'); guard(openEmploye)(null); },
-    'go-paie': () => { state.annee = refA; state.mois = refM; go('paie'); },
-    'go-conges': () => { state.congeTab = 'demandes'; go('conges'); guard(openConge)(null); },
-    'go-rapports': () => go('rapports'),
-    'go-declarations': () => go('declarations'),
-  };
+  const q = { 'emp-new': () => { go('employes'); guard(openEmploye)(null); } };
   document.querySelectorAll('#page [data-q]').forEach((b) => { b.onclick = () => q[b.dataset.q](); });
 }
 
