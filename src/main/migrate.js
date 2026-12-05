@@ -55,6 +55,7 @@ const MIGRATION04 = path.join(__dirname, '..', '..', 'sql', 'migration_04.sql');
 const MIGRATION05 = path.join(__dirname, '..', '..', 'sql', 'migration_05.sql');
 const MIGRATION07 = path.join(__dirname, '..', '..', 'sql', 'migration_07.sql');
 const MIGRATION06 = path.join(__dirname, '..', '..', 'sql', 'migration_06.sql');
+const MIGRATION08 = path.join(__dirname, '..', '..', 'sql', 'migration_08.sql');
 
 /** Crée les tables/colonnes des congés, catégories et comptabilité si elles manquent (nécessite le droit de créer des tables). */
 async function ensureMigration02(db) {
@@ -129,6 +130,24 @@ async function ensureMigration07(db) {
   } catch (e) {
     throw new Error("Une mise à jour de la base est nécessaire (jours travaillés). Dans SSMS : sélectionnez la base « " + db.cfg.database +
       " », ouvrez le fichier « migration_07.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 08 (archives des bulletins, mot de passe à changer, réglages) : true si tout est en place. */
+async function migration08Ok(db) {
+  const r = (await db.query(`SELECT OBJECT_ID(N'paie.ArchiveBulletin', N'U') AS a, COL_LENGTH(N'paie.Utilisateur', N'DoitChangerMdp') AS b,
+    OBJECT_ID(N'paie.ParametreApp', N'U') AS c`))[0];
+  return r.a != null && r.b != null && r.c != null;
+}
+
+/** Fiabilisation : archives figées des bulletins, mot de passe à changer, réglages de l'application. */
+async function ensureMigration08(db) {
+  if (await migration08Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION08, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (archives des bulletins et sécurité). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_08.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
   }
 }
 
@@ -255,6 +274,7 @@ WHERE b.DateFin IS NULL AND b.Verifie = 0;
   await ensureMigration05(db);
   await ensureMigration06(db);
   await ensureMigration07(db);
+  await ensureMigration08(db);
 }
 
-module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };
+module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };

@@ -30,7 +30,7 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
 
   const handlers = new Map();
   const handle = (channel, perm, fn) => handlers.set(channel, { perm, fn });
-  const need = makeNeed(() => currentUser);
+  const need = makeNeed(() => currentUser, () => { currentUser = null; });
   registerApi(handle, {
     db: () => db, user: () => currentUser, setUser: (u) => { currentUser = u; }, need, version,
     // Fichiers : téléchargés par le navigateur

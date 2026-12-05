@@ -113,3 +113,15 @@ tr.tot td{font-weight:700;background:#F5F8F7;border-top:2px solid var(--line)} .
 .dtab tr.dtot td{font-weight:600;border-top:1px solid var(--line)}
 .dempty{color:var(--muted);font-size:13px;margin:4px 0;padding:12px 0} .dfoot{font-size:12px;color:var(--muted);margin:8px 0 0}
 @media (max-width:1100px){.dkpis{grid-template-columns:repeat(2,minmax(0,1fr))}.dgrid{grid-template-columns:1fr}}
+/* Paramètres : audit, sauvegarde, diagnostic */
+.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.filters .f{margin:0;min-width:140px} .filters button{height:34px}
+td.wrap{white-space:normal;word-break:break-word;max-width:520px}
+pre.code{background:#F3F6F5;border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:12px;white-space:pre-wrap;word-break:break-all;margin:8px 0 0;font-family:Consolas,"Courier New",monospace;color:var(--ink)}
+ul.plain{margin:0;padding-left:18px;line-height:1.7;font-size:13px}
+.dcols2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px} .dcols2 form{display:flex;flex-direction:column;gap:10px}
+@media (max-width:900px){.dcols2{grid-template-columns:1fr}}
+.pager{margin-top:8px;gap:10px}
+button.who{border:0;background:transparent;padding:4px 8px;border-radius:8px;text-align:left;cursor:pointer;color:inherit;font:inherit}
+button.who:hover{background:#F0F5F3}
+.card a{color:var(--brand);text-decoration:none;font-weight:500} .card a:hover{text-decoration:underline}

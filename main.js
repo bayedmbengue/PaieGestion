@@ -40,7 +40,7 @@ async function start() {
 }
 
 // ───────────────────────── Droits et canaux ─────────────────────────
-const need = makeNeed(() => currentUser);
+const need = makeNeed(() => currentUser, () => { currentUser = null; });
 /** Enregistre un canal IPC : vérifie l'origine, la base, la session et le droit requis ; renvoie {ok,data|error}. */
 function handle(channel, perm, fn) {
   ipcMain.handle(channel, async (e, ...args) => {

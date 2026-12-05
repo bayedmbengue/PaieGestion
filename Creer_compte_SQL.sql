@@ -13,6 +13,8 @@ IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'paie_app')
     CREATE USER paie_app FOR LOGIN paie_app;
 ALTER ROLE db_datareader ADD MEMBER paie_app;
 ALTER ROLE db_datawriter ADD MEMBER paie_app;
+-- Sauvegarde de la base depuis l'application (Paramètres > Sauvegarde)
+ALTER ROLE db_backupoperator ADD MEMBER paie_app;
 GO
 
 /* Table complémentaire créée ici (en administrateur) pour que l'application n'ait besoin d'aucun droit de création. */

@@ -1,6 +1,6 @@
 'use strict';
 const calc = require('./calc');
-const { hashPassword } = require('./auth');
+const { hashPassword, verifyPassword, validatePassword } = require('./auth');
 const { calcPartsTrimf } = require('./parts');
 const conges = require('./conges');
 const compta = require('./compta');
@@ -780,13 +780,13 @@ async function saveEntreprise(db, d, user) {
 // ───────────────────────── Utilisateurs ─────────────────────────
 const ROLES = ['ADMIN', 'GESTIONNAIRE', 'COMPTABLE', 'LECTEUR'];
 const needsAdmin = async (db) => (await db.query('SELECT COUNT(*) AS n FROM paie.Utilisateur'))[0].n === 0;
-const listUsers = (db) => db.query(`SELECT u.Id, u.Login, u.NomComplet, r.Code AS Role, u.Actif, u.DernierLogin
+const listUsers = (db) => db.query(`SELECT u.Id, u.Login, u.NomComplet, r.Code AS Role, u.Actif, u.DernierLogin, u.DoitChangerMdp
   FROM paie.Utilisateur u JOIN paie.Role r ON r.Id = u.RoleId ORDER BY u.Login`);
 
 function checkNewUser(d) {
   if (!/^[A-Za-z0-9._-]{3,50}$/.test(String(d.Login || ''))) throw new Error('Identifiant : 3 à 50 caractères (lettres, chiffres, . _ -).');
   if (!str(d.NomComplet, 150)) throw new Error('Le nom complet est obligatoire.');
-  if (String(d.Password || '').length < 8) throw new Error('Le mot de passe doit contenir au moins 8 caractères.');
+  validatePassword(d.Password, d.Login);
 }
 
 async function createUser(db, d, user, { firstAdmin = false } = {}) {
@@ -795,9 +795,10 @@ async function createUser(db, d, user, { firstAdmin = false } = {}) {
   if (!ROLES.includes(role)) throw new Error('Rôle invalide.');
   const { hash, salt } = hashPassword(d.Password);
   try {
-    await db.query(`INSERT INTO paie.Utilisateur (Login, NomComplet, MotDePasseHash, Sel, RoleId)
-      VALUES (@l, @n, @h, @s, (SELECT Id FROM paie.Role WHERE Code = @r))`,
-      { l: d.Login.trim(), n: str(d.NomComplet, 150), h: hash, s: salt, r: role });
+    // Compte créé par un administrateur : son titulaire choisit son propre mot de passe à la première connexion
+    await db.query(`INSERT INTO paie.Utilisateur (Login, NomComplet, MotDePasseHash, Sel, RoleId, DoitChangerMdp)
+      VALUES (@l, @n, @h, @s, (SELECT Id FROM paie.Role WHERE Code = @r), @c)`,
+      { l: d.Login.trim(), n: str(d.NomComplet, 150), h: hash, s: salt, r: role, c: firstAdmin ? 0 : 1 });
   } catch (err) {
     if (err && (err.number === 2627 || err.number === 2601)) throw new Error('Cet identifiant existe déjà.');
     throw err;
@@ -817,12 +818,70 @@ async function setUserActive(db, id, actif, user) {
 }
 
 async function resetPassword(db, id, password, user) {
-  if (String(password || '').length < 8) throw new Error('Le mot de passe doit contenir au moins 8 caractères.');
+  const u = (await db.query('SELECT Login FROM paie.Utilisateur WHERE Id=@id', { id }))[0];
+  if (!u) throw new Error('Utilisateur introuvable.');
+  validatePassword(password, u.Login);
   const { hash, salt } = hashPassword(password);
-  await db.query('UPDATE paie.Utilisateur SET MotDePasseHash=@h, Sel=@s WHERE Id=@id', { h: hash, s: salt, id });
+  // Mot de passe provisoire : son titulaire devra le changer à la prochaine connexion
+  await db.query('UPDATE paie.Utilisateur SET MotDePasseHash=@h, Sel=@s, DoitChangerMdp=1 WHERE Id=@id', { h: hash, s: salt, id });
   await audit(db, user, 'REINIT_MDP', 'Utilisateur', id, null);
 }
 
+/** Changement de son propre mot de passe : l'ancien est exigé, le nouveau doit respecter les règles et être différent. */
+async function changePassword(db, user, ancien, nouveau) {
+  const u = (await db.query('SELECT Id, Login, MotDePasseHash, Sel FROM paie.Utilisateur WHERE Id=@id AND Actif=1', { id: user.id }))[0];
+  if (!u) throw new Error('Compte introuvable ou désactivé.');
+  if (!verifyPassword(ancien, u.MotDePasseHash, u.Sel)) {
+    await audit(db, user, 'ECHEC_CHANGEMENT_MDP', 'Utilisateur', u.Id, null);
+    throw new Error('Mot de passe actuel incorrect.');
+  }
+  validatePassword(nouveau, u.Login);
+  if (String(ancien) === String(nouveau)) throw new Error("Le nouveau mot de passe doit être différent de l'actuel.");
+  const { hash, salt } = hashPassword(nouveau);
+  await db.query('UPDATE paie.Utilisateur SET MotDePasseHash=@h, Sel=@s, DoitChangerMdp=0 WHERE Id=@id', { h: hash, s: salt, id: u.Id });
+  await audit(db, user, 'CHANGEMENT_MDP', 'Utilisateur', u.Id, null);
+}
+
+/**
+ * Connexion bloquée ? Vrai si l'identifiant a cumulé au moins `echecs` échecs pendant les `minutes` dernières minutes,
+ * en ne comptant que ceux postérieurs à sa dernière connexion réussie, réinitialisation ou déblocage.
+ */
+async function connexionBloquee(db, login, { echecs, minutes }) {
+  const r = (await db.query(`SELECT COUNT(*) AS n FROM paie.JournalAudit a
+    WHERE a.Action = N'ECHEC_CONNEXION' AND a.Details = @d AND a.DateAction > DATEADD(MINUTE, -@m, SYSDATETIME())
+      AND a.DateAction > ISNULL((SELECT MAX(j.DateAction) FROM paie.JournalAudit j JOIN paie.Utilisateur u ON u.Id = j.EntiteId
+        WHERE j.Entite = N'Utilisateur' AND j.Action IN (N'CONNEXION', N'REINIT_MDP', N'DEBLOCAGE') AND u.Login = @l), '19000101')`,
+  { d: `login=${login}`, m: minutes, l: login }))[0];
+  return Number(r.n) >= echecs;
+}
+
+async function debloquerUtilisateur(db, id, user) {
+  const u = (await db.query('SELECT Login FROM paie.Utilisateur WHERE Id=@id', { id }))[0];
+  if (!u) throw new Error('Utilisateur introuvable.');
+  await audit(db, user, 'DEBLOCAGE', 'Utilisateur', id, u.Login);
+}
+
+/** Journal d'audit filtré et paginé (du plus récent au plus ancien). */
+async function listAudit(db, f) {
+  const parPage = Math.min(Math.max(Number(f.parPage) || 50, 1), 50000);
+  const page = Math.max(Number(f.page) || 1, 1);
+  const p = {
+    du: isoDate(f.du) || null, au: isoDate(f.au) || null,
+    u: f.utilisateurId ? Number(f.utilisateurId) : null,
+    a: f.action ? String(f.action).slice(0, 50) : null,
+    t: f.texte ? `%${String(f.texte).slice(0, 100).replace(/[[%_]/g, '[$&]')}%` : null,
+    off: (page - 1) * parPage, n: parPage,
+  };
+  const where = `WHERE (@du IS NULL OR a.DateAction >= @du) AND (@au IS NULL OR a.DateAction < DATEADD(DAY, 1, CAST(@au AS DATE)))
+    AND (@u IS NULL OR a.UtilisateurId = @u) AND (@a IS NULL OR a.Action = @a)
+    AND (@t IS NULL OR a.Details LIKE @t OR a.Entite LIKE @t OR a.Action LIKE @t)`;
+  const total = Number((await db.query(`SELECT COUNT(*) AS n FROM paie.JournalAudit a ${where}`, p))[0].n);
+  const rows = await db.query(`SELECT a.Id, a.DateAction, a.UtilisateurId, u.NomComplet AS Utilisateur, a.Action, a.Entite, a.EntiteId, a.Details
+    FROM paie.JournalAudit a LEFT JOIN paie.Utilisateur u ON u.Id = a.UtilisateurId ${where}
+    ORDER BY a.DateAction DESC, a.Id DESC OFFSET @off ROWS FETCH NEXT @n ROWS ONLY`, p);
+  const actions = (await db.query('SELECT DISTINCT Action FROM paie.JournalAudit ORDER BY Action')).map((r) => r.Action);
+  return { rows, total, page, parPage, actions };
+}
 
 // ───────────────────────── Catégories et classes professionnelles ─────────────────────────
 const listCategories = async (db) => ({
@@ -1044,5 +1103,5 @@ module.exports = {
   listPlan, savePlanCompte, listComptesRubriques, saveCompteRubrique, listParamsCompta, saveParamCompta, ecrituresPeriode, reversementsPeriode, virementsPeriode, getOrCreatePeriode, findPeriode, cloturerPeriode, listVariables, saveVariable, deleteVariable, periodeOuverte, rouvrirPeriode, listPresences, savePresence, deletePresence, listCumuls, saveCumul, deleteCumul, importCumuls,
   calculerPeriode, journal, getBulletins, unverifiedCount,
   listParams, saveRow, deleteRow, getEntreprise, saveEntreprise,
-  ROLES, needsAdmin, listUsers, createUser, setUserActive, resetPassword,
+  ROLES, needsAdmin, listUsers, createUser, setUserActive, resetPassword, changePassword, connexionBloquee, debloquerUtilisateur, listAudit,
 };
