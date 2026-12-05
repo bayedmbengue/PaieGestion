@@ -14,7 +14,7 @@ const ROLE_LABEL = { ADMIN: 'Administrateur', GESTIONNAIRE: 'Gestionnaire de pai
 const today = () => new Date().toISOString().slice(0, 10);
 
 const state = {
-  user: null, info: null, page: 'employes', annee: new Date().getFullYear(), mois: new Date().getMonth() + 1, periode: null,
+  user: null, info: null, page: 'accueil', annee: new Date().getFullYear(), mois: new Date().getMonth() + 1, periode: null,
   paramTab: 'param', congeTab: 'demandes', congeAnnee: new Date().getFullYear(), congeStatut: '', comptaTab: 'ecritures',
   rubTab: 'catalogue', rubType: '', rubQ: '', rubEmp: '', rubRub: '', rubActifOnly: true,
   declTab: 'decl_ir', declAnnee: new Date().getFullYear(), declDebut: new Date().getMonth() + 1, declFin: new Date().getMonth() + 1,
@@ -87,17 +87,34 @@ function formData(form) {
 
 // ───────────── Connexion ─────────────
 function showLogin(needsAdmin, msg) {
-  $('#root').innerHTML = `<div class="login"><form id="lf" class="card" autocomplete="off">
-    <h1>PaieGestion</h1>
-    <p>${needsAdmin ? 'Première utilisation : créez le compte administrateur.' : 'Gestion de la paie — Sénégal. Connectez-vous pour continuer.'}</p>
-    ${needsAdmin ? inp('Nom complet', 'nom', '', 'text', 'required') : ''}
-    ${inp('Identifiant', 'login', '', 'text', 'required autofocus')}
-    ${inp('Mot de passe', 'password', '', 'password', 'required')}
-    ${needsAdmin ? inp('Confirmer le mot de passe', 'password2', '', 'password', 'required') + '<p style="font-size:12px;margin:0">8 caractères minimum.</p>' : ''}
-    <div id="lmsg">${msg ? `<div class="msg">${esc(msg)}</div>` : ''}</div>
-    <div class="row"><button class="p" type="submit">${needsAdmin ? 'Créer le compte et entrer' : 'Se connecter'}</button></div>
-    ${state.info ? `<p style="margin:14px 0 0;font-size:11px">Base : ${esc(state.info.database)} sur ${esc(state.info.server)}</p>` : ''}
-  </form></div>`;
+  const pw = (label, name, extra = '') => `<label class="f"><span>${esc(label)}</span><span class="pw"><input name="${name}" type="password" ${extra}><button type="button" class="eye" data-eye title="Afficher / masquer le mot de passe" aria-label="Afficher le mot de passe">${icon('eye', 16)}</button></span></label>`;
+  $('#root').innerHTML = `<div class="login">
+    <div class="lbrand">
+      <div class="logo"><span class="mark">${icon('wallet', 22)}</span><span>PaieGestion<small>Gestion de la paie · Sénégal</small></span></div>
+      <div class="lpitch"><h2>La paie de vos équipes, calculée au franc près.</h2>
+        <ul><li>${icon('users', 16)} Dossiers employés, contrats et rubriques</li>
+          <li>${icon('wallet', 16)} IPRES, CSS, IPM, IR et TRIMF calculés automatiquement</li>
+          <li>${icon('file', 16)} Bulletins PDF, écritures comptables et déclarations</li></ul></div>
+      <p class="lfoot">${icon('lock', 14)} Données conservées sur votre serveur SQL, sans connexion internet.</p>
+    </div>
+    <div class="lside"><form id="lf" class="card" autocomplete="off">
+      <h1>${needsAdmin ? 'Bienvenue' : 'Connexion'}</h1>
+      <p>${needsAdmin ? 'Première utilisation : créez le compte administrateur.' : 'Connectez-vous pour accéder à votre espace de paie.'}</p>
+      ${needsAdmin ? inp('Nom complet', 'nom', '', 'text', 'required') : ''}
+      ${inp('Identifiant', 'login', '', 'text', 'required autofocus')}
+      ${pw('Mot de passe', 'password', 'required')}
+      ${needsAdmin ? pw('Confirmer le mot de passe', 'password2', 'required') + '<p class="hint">8 caractères minimum.</p>' : ''}
+      <div id="lmsg">${msg ? `<div class="msg">${esc(msg)}</div>` : ''}</div>
+      <div class="row"><button class="p" type="submit">${needsAdmin ? 'Créer le compte et entrer' : 'Se connecter'}</button></div>
+      ${state.info ? `<p class="dbinfo">${icon('db', 13)} ${esc(state.info.database)} sur ${esc(state.info.server)}${state.info.version ? ` · v${esc(state.info.version)}` : ''}</p>` : ''}
+    </form></div></div>`;
+  document.querySelectorAll('[data-eye]').forEach((b) => {
+    b.onclick = () => {
+      const i = b.previousElementSibling; const show = i.type === 'password';
+      i.type = show ? 'text' : 'password'; b.classList.toggle('on', show);
+      b.setAttribute('aria-label', show ? 'Masquer le mot de passe' : 'Afficher le mot de passe');
+    };
+  });
   $('#lf').onsubmit = async (ev) => {
     ev.preventDefault();
     const d = formData(ev.target);
@@ -114,27 +131,173 @@ function showLogin(needsAdmin, msg) {
   };
 }
 
+// ───────────── Icônes (SVG en ligne, aucun fichier externe) ─────────────
+const ICON_PATHS = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18.5 14.8c1.7.7 2.8 2.4 3 5.2"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="m9 15 2 2 4-4"/>',
+  wallet: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M16 15h2"/><path d="M6 6V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  book: '<path d="M4 4.5A1.5 1.5 0 0 1 5.5 3H20v15H5.5A1.5 1.5 0 0 0 4 19.5z"/><path d="M4 19.5A1.5 1.5 0 0 0 5.5 21H20v-3"/><path d="M8 7h8M8 11h6"/>',
+  file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/>',
+  chart: '<path d="M4 20V4"/><path d="M4 20h16"/><rect x="7" y="11" width="3" height="6" rx=".5"/><rect x="12" y="7" width="3" height="10" rx=".5"/><rect x="17" y="13" width="3" height="4" rx=".5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  play: '<path d="M7 4v16l13-8z"/>',
+  alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+};
+const icon = (name, size = 18) => `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
+
 // ───────────── Structure principale ─────────────
-const PAGES = [['employes', 'Employés'], ['rubriques', 'Rubriques de paie'], ['paie', 'Paie mensuelle'], ['conges', 'Congés & absences'], ['compta', 'Comptabilité'], ['declarations', 'Déclarations'], ['rapports', 'Rapports'], ['params', 'Paramètres']];
+/* Menu : [identifiant, libellé, icône, droit nécessaire pour voir l'entrée].
+   Le serveur contrôle toujours les droits ; masquer une entrée sert seulement à alléger le menu. */
+const NAV = [
+  { section: null, items: [['accueil', 'Accueil', 'home', 'read']] },
+  { section: 'Personnel', items: [['employes', 'Employés', 'users', 'read'], ['conges', 'Congés & absences', 'calendar', 'read']] },
+  { section: 'Paie', items: [['paie', 'Paie mensuelle', 'wallet', 'read'], ['rubriques', 'Rubriques de paie', 'list', 'write']] },
+  { section: 'Comptabilité & déclarations', items: [['compta', 'Comptabilité', 'book', 'export'], ['declarations', 'Déclarations', 'file', 'export'], ['rapports', 'Rapports', 'chart', 'read']] },
+  { section: 'Administration', items: [['params', 'Paramètres', 'settings', 'admin']] },
+];
+const PAGES = NAV.flatMap((g) => g.items.map(([id, t, ic, perm]) => ({ id, t, ic, perm, section: g.section })));
+const visiblePages = () => PAGES.filter((p) => can(p.perm));
+const initials = (nom) => String(nom || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+
 function showApp() {
+  const nav = NAV.map((g) => {
+    const items = g.items.filter(([, , , perm]) => can(perm));
+    if (!items.length) return '';
+    return `${g.section ? `<div class="navsec">${esc(g.section)}</div>` : ''}${items.map(([id, t, ic]) => `<button class="nav" data-page="${id}">${icon(ic)}<span>${esc(t)}</span></button>`).join('')}`;
+  }).join('');
   $('#root').innerHTML = `<div class="shell">
-    <aside><div class="logo">PaieGestion<small>Sénégal</small></div>
-      ${PAGES.map(([id, t]) => `<button class="nav" data-page="${id}">${t}</button>`).join('')}
-      <div class="foot">Base : ${esc(state.info.database)}<br>${esc(state.info.server)}<br>v${esc(state.info.version)}</div></aside>
-    <div class="content"><header class="top"><span class="sp"></span>
-      <span class="who">${esc(state.user.nom)} <span class="badge">${esc(ROLE_LABEL[state.user.role] || state.user.role)}</span></span>
-      <button id="logout" class="s">Déconnexion</button></header>
+    <aside><div class="logo"><span class="mark">${icon('wallet', 20)}</span><span>PaieGestion<small>Gestion de la paie · Sénégal</small></span></div>
+      <nav class="navlist" aria-label="Menu principal">${nav}</nav>
+      <div class="foot">${icon('db', 14)}<span>${esc(state.info.database)} · ${esc(state.info.server)}<br>Version ${esc(state.info.version)}</span></div></aside>
+    <div class="content"><header class="top"><div class="crumb" id="crumb"></div><span class="sp"></span>
+      <span class="who"><span class="avatar">${esc(initials(state.user.nom))}</span><span><b>${esc(state.user.nom)}</b><small>${esc(ROLE_LABEL[state.user.role] || state.user.role)}</small></span></span>
+      <button id="logout" class="s ghost" title="Se déconnecter">${icon('logout', 16)} Déconnexion</button></header>
       <main id="page"></main></div></div>`;
   document.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(b.dataset.page); });
-  $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; showLogin(false); });
+  $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; state.page = 'accueil'; showLogin(false); });
   go(state.page);
 }
 function go(page) {
+  if (!visiblePages().some((p) => p.id === page)) page = 'accueil';
   state.page = page;
-  document.querySelectorAll('[data-page]').forEach((b) => b.classList.toggle('on', b.dataset.page === page));
+  const p = PAGES.find((x) => x.id === page);
+  document.querySelectorAll('[data-page]').forEach((b) => {
+    const on = b.dataset.page === page;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  $('#crumb').innerHTML = `${p.section ? `<span class="muted">${esc(p.section)}</span><span class="muted">›</span>` : ''}<b>${esc(p.t)}</b>`;
   $('#page').innerHTML = '<p class="muted">Chargement…</p>';
-  const fn = { employes: pageEmployes, rubriques: pageRubriques, paie: pagePaie, conges: pageConges, compta: pageCompta, declarations: pageDeclarations, rapports: pageRapports, params: pageParams }[page];
+  const fn = { accueil: pageAccueil, employes: pageEmployes, rubriques: pageRubriques, paie: pagePaie, conges: pageConges, compta: pageCompta, declarations: pageDeclarations, rapports: pageRapports, params: pageParams }[page];
   guard(fn)();
+}
+
+// ───────────── Accueil (tableau de bord) ─────────────
+async function pageAccueil() {
+  const now = new Date();
+  const todayIso = today();
+  // Chaque bloc est chargé indépendamment : une erreur sur l'un n'empêche pas d'afficher les autres.
+  const settle = (p) => p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e }));
+  const [empR, travailR, entR, attenteR, approuvesR, paramsR] = await Promise.all([
+    settle(api('emp:list')), settle(api('per:ouverte')), settle(api('ent:get')),
+    settle(api('conge:list', { statut: 'DEMANDE' })), settle(api('conge:list', { annee: now.getFullYear(), statut: 'APPROUVE' })),
+    settle(api('params:list')),
+  ]);
+  const emps = empR.ok ? empR.v : [];
+  const travail = travailR.ok ? travailR.v : null;
+  // Période de référence : la période ouverte, sinon le mois en cours.
+  const refA = travail ? travail.Annee : now.getFullYear();
+  const refM = travail ? travail.Mois : now.getMonth() + 1;
+  const perR = travail ? { ok: true, v: travail } : await settle(api('per:get', refA, refM));
+  const per = perR.ok ? perR.v : null;
+  const jr = per ? await settle(api('paie:journal', per.Id)) : { ok: true, v: [] };
+  const rows = jr.ok ? jr.v : [];
+  const sum = (k) => rows.reduce((s, r) => s + Number(r[k] || 0), 0);
+  const nomPer = `${MOIS[refM - 1]} ${refA}`;
+
+  const attente = attenteR.ok ? attenteR.v : [];
+  const absents = (approuvesR.ok ? approuvesR.v : []).filter((c) => String(c.DateDebut).slice(0, 10) <= todayIso && String(c.DateFin).slice(0, 10) >= todayIso);
+  const nonVerif = paramsR.ok ? ['param', 'ir', 'trimf'].reduce((n, k) => n + (paramsR.v[k] || []).filter((r) => !r.Verifie && !r.DateFin).length, 0) : 0;
+  const cadres = emps.filter((e) => e.EstCadre).length;
+
+  const heure = now.getHours();
+  const salut = heure < 13 ? 'Bonjour' : heure < 18 ? 'Bon après-midi' : 'Bonsoir';
+  const prenom = String(state.user.nom || '').split(/\s+/)[0];
+  const dateLongue = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(now);
+  const entreprise = entR.ok && entR.v ? entR.v.Nom : '';
+
+  // État de la période de paie et action proposée
+  let perEtat, perAction = '';
+  if (travail) {
+    perEtat = rows.length
+      ? `<span class="badge warn">Ouverte</span> ${rows.length} bulletin(s) calculé(s) sur ${emps.length} employé(s) actif(s)`
+      : '<span class="badge warn">Ouverte</span> aucun bulletin calculé pour le moment';
+    perAction = can('paie') ? (rows.length ? 'Vérifier et clôturer' : 'Calculer la paie') : 'Voir la paie';
+  } else if (per && per.Cloturee) {
+    perEtat = '<span class="badge ok">Clôturée</span> aucune période n\'est ouverte';
+    perAction = 'Voir la paie';
+  } else {
+    perEtat = '<span class="badge">Non ouverte</span> aucune période de paie n\'est ouverte';
+    perAction = can('paie') ? 'Préparer la paie' : 'Voir la paie';
+  }
+  const etapes = [
+    ['Période ouverte', !!per],
+    ['Paie calculée', rows.length > 0],
+    ['Période clôturée', !!(per && per.Cloturee)],
+  ];
+
+  const kpi = (label, value, sub, cls = '') => `<div class="dk ${cls}"><div class="kl">${label}</div><div class="kv">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</div>`;
+  const raccourcis = [
+    can('write') && ['emp-new', 'plus', 'Nouvel employé', 'Créer une fiche'],
+    can('paie') && ['go-paie', 'play', 'Paie du mois', 'Variables, calcul, bulletins'],
+    can('write') && ['go-conges', 'calendar', 'Congé / absence', 'Saisir une demande'],
+    ['go-rapports', 'chart', 'Rapports', 'Journal, états, cumuls'],
+    can('export') && ['go-declarations', 'file', 'Déclarations', 'IR, IPRES, CSS'],
+  ].filter(Boolean);
+
+  $('#page').innerHTML = `<div class="dash">
+    <div class="hello"><div><h1>${salut}${prenom ? ', ' + esc(prenom) : ''}</h1>
+      <p class="muted">${esc(dateLongue.charAt(0).toUpperCase() + dateLongue.slice(1))}${entreprise ? ' · ' + esc(entreprise) : ''}</p></div></div>
+    ${nonVerif ? `<div class="banner">${icon('alert', 16)} <span><b>${nonVerif} paramètre(s) légal(aux) non vérifié(s).</b> Les bulletins calculés avec ces valeurs restent indicatifs.${can('admin') ? ' <a href="#" data-go="params">Contrôler les paramètres</a>' : ''}</span></div>` : ''}
+    <section class="period">
+      <div class="pinfo"><div class="kl">Période de paie</div><h2>${esc(nomPer)}</h2><p>${perEtat}</p>
+        <ol class="steps">${etapes.map(([t, ok], i) => `<li class="${ok ? 'done' : ''}"><span>${ok ? '✓' : i + 1}</span>${t}</li>`).join('')}</ol></div>
+      <button class="p" data-go="paie">${esc(perAction)} ${icon('arrow', 16)}</button>
+    </section>
+    <div class="dkpis">
+      ${kpi('Effectif actif', fmt(emps.length), `${cadres} cadre(s) · ${emps.length - cadres} non-cadre(s)`)}
+      ${kpi('Masse salariale brute', rows.length ? fmt(sum('Brut')) + ' <small>FCFA</small>' : '—', rows.length ? esc(nomPer) : 'Paie non calculée')}
+      ${kpi('Net à payer', rows.length ? fmt(sum('Net')) + ' <small>FCFA</small>' : '—', rows.length ? `${rows.length} bulletin(s)` : 'Paie non calculée', 'ok')}
+      ${kpi('Coût employeur', rows.length ? fmt(sum('CoutEmployeur')) + ' <small>FCFA</small>' : '—', rows.length ? `dont ${fmt(sum('TotalCotisPatronales'))} de charges` : 'Paie non calculée')}
+    </div>
+    <div class="dcols">
+      <section class="dcard"><div class="dch"><h3>Demandes de congé en attente</h3><span class="badge ${attente.length ? 'warn' : 'ok'}">${attente.length}</span><span class="sp"></span><a href="#" data-go="conges">Tout voir</a></div>
+        ${attente.length ? `<ul class="dlist">${attente.slice(0, 5).map((c) => `<li><span class="avatar sm">${esc(initials(`${c.Prenom} ${c.Nom}`))}</span><span><b>${esc(c.Nom)} ${esc(c.Prenom)}</b><small>${esc(c.Type)} · du ${fmtDate(c.DateDebut)} au ${fmtDate(c.DateFin)}</small></span><span class="n muted">${esc(String(c.NombreJours).replace('.', ','))} j</span></li>`).join('')}</ul>${attente.length > 5 ? `<p class="more muted">et ${attente.length - 5} autre(s)…</p>` : ''}`
+          : `<p class="dempty">${attenteR.ok ? 'Aucune demande à traiter.' : 'Impossible de charger les congés.'}</p>`}</section>
+      <section class="dcard"><div class="dch"><h3>Absents aujourd'hui</h3><span class="badge">${absents.length}</span></div>
+        ${absents.length ? `<ul class="dlist">${absents.slice(0, 5).map((c) => `<li><span class="avatar sm">${esc(initials(`${c.Prenom} ${c.Nom}`))}</span><span><b>${esc(c.Nom)} ${esc(c.Prenom)}</b><small>${esc(c.Type)} · retour après le ${fmtDate(c.DateFin)}</small></span></li>`).join('')}</ul>`
+          : `<p class="dempty">${approuvesR.ok ? 'Tout le monde est présent.' : 'Impossible de charger les absences.'}</p>`}</section>
+      <section class="dcard"><div class="dch"><h3>Raccourcis</h3></div>
+        <div class="quick">${raccourcis.map(([id, ic, t, s]) => `<button data-q="${id}">${icon(ic)}<span><b>${t}</b><small>${s}</small></span></button>`).join('')}</div></section>
+    </div></div>`;
+
+  document.querySelectorAll('#page [data-go]').forEach((a) => { a.onclick = (ev) => { ev.preventDefault(); if (a.dataset.go === 'paie') { state.annee = refA; state.mois = refM; } go(a.dataset.go); }; });
+  const q = {
+    'emp-new': () => { go('employes'); guard(openEmploye)(null); },
+    'go-paie': () => { state.annee = refA; state.mois = refM; go('paie'); },
+    'go-conges': () => { state.congeTab = 'demandes'; go('conges'); guard(openConge)(null); },
+    'go-rapports': () => go('rapports'),
+    'go-declarations': () => go('declarations'),
+  };
+  document.querySelectorAll('#page [data-q]').forEach((b) => { b.onclick = () => q[b.dataset.q](); });
 }
 
 // ───────────── Employés ─────────────
@@ -1132,7 +1295,7 @@ async function pageRapports() {
     const st = await api('auth:status');
     if (st.user) { state.user = st.user; showApp(); } else showLogin(st.needsAdmin);
   } catch (e) {
-    $('#root').innerHTML = `<div class="login"><div class="card"><h1>PaieGestion</h1><p>Impossible de démarrer.</p><div class="msg">${esc(e.message)}</div><div class="row"><button id="cfg" class="p">Configuration SQL Server</button></div></div></div>`;
+    $('#root').innerHTML = `<div class="login solo"><div class="card"><h1>PaieGestion</h1><p>Impossible de démarrer.</p><div class="msg">${esc(e.message)}</div><div class="row"><button id="cfg" class="p">Configuration SQL Server</button></div></div></div>`;
     $('#cfg').onclick = () => window.paie.call('app:openSetup');
   }
 })();
