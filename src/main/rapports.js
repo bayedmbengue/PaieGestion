@@ -672,24 +672,24 @@ function reportToHtml(report, entreprise = {}, editedAt = new Date().toISOString
   @page { size: ${orient}; margin: 10mm; }
   * { box-sizing: border-box; }
   body { font-family: Arial, Helvetica, sans-serif; font-size: 9.5px; color: #111; margin: 0; }
-  header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0D47A1; padding-bottom: 6px; margin-bottom: 10px; gap: 12px; }
-  h1 { font-size: 14px; margin: 0 0 2px; color: #0D47A1; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #087F5B; padding-bottom: 6px; margin-bottom: 10px; gap: 12px; }
+  h1 { font-size: 14px; margin: 0 0 2px; color: #087F5B; }
   h2 { font-size: 13px; margin: 0 0 2px; color: #111; }
-  h3 { font-size: 11px; margin: 14px 0 6px; color: #0D47A1; }
+  h3 { font-size: 11px; margin: 14px 0 6px; color: #087F5B; }
   .s { color: #444; font-size: 9px; line-height: 1.4; }
   .titre { text-align: right; }
   .kpis { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
-  .kpi { border: 1px solid #C5D6E8; background: #F4F8FC; border-radius: 4px; padding: 5px 10px; min-width: 110px; }
+  .kpi { border: 1px solid #C5D3CE; background: #F3F6F5; border-radius: 4px; padding: 5px 10px; min-width: 110px; }
   .kl { font-size: 8.5px; color: #555; text-transform: uppercase; }
-  .kv { font-size: 11px; font-weight: bold; color: #0D47A1; margin-top: 2px; }
+  .kv { font-size: 11px; font-weight: bold; color: #087F5B; margin-top: 2px; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
   thead { display: table-header-group; }
   tr { break-inside: avoid; }
-  th { background: #0D47A1; color: #fff; padding: 4px 5px; text-align: left; font-size: 8.8px; white-space: nowrap; }
+  th { background: #087F5B; color: #fff; padding: 4px 5px; text-align: left; font-size: 8.8px; white-space: nowrap; }
   th.n, td.n { text-align: right; white-space: nowrap; }
-  td { padding: 3.5px 5px; border-bottom: 1px solid #DCE5EF; font-size: 8.8px; }
-  tbody tr:nth-child(even) { background: #FAFBFD; }
-  tr.tot td { font-weight: bold; background: #EEF3FA; border-top: 1.5px solid #0D47A1; border-bottom: 1.5px solid #0D47A1; }
+  td { padding: 3.5px 5px; border-bottom: 1px solid #DCE5E1; font-size: 8.8px; }
+  tbody tr:nth-child(even) { background: #F7FAF9; }
+  tr.tot td { font-weight: bold; background: #EEF3F1; border-top: 1.5px solid #087F5B; border-bottom: 1.5px solid #087F5B; }
   footer { margin-top: 12px; font-size: 8.5px; color: #555; display: flex; justify-content: space-between; border-top: 1px solid #DDD; padding-top: 5px; }
   </style></head><body>
   <header>
