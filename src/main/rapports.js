@@ -687,9 +687,9 @@ function reportToHtml(report, entreprise = {}, editedAt = new Date().toISOString
   tr { break-inside: avoid; }
   th { background: #087F5B; color: #fff; padding: 4px 5px; text-align: left; font-size: 8.8px; white-space: nowrap; }
   th.n, td.n { text-align: right; white-space: nowrap; }
-  td { padding: 3.5px 5px; border-bottom: 1px solid #DCE5EF; font-size: 8.8px; }
-  tbody tr:nth-child(even) { background: #FAFBFD; }
-  tr.tot td { font-weight: bold; background: #EEF3FA; border-top: 1.5px solid #087F5B; border-bottom: 1.5px solid #087F5B; }
+  td { padding: 3.5px 5px; border-bottom: 1px solid #DCE5E1; font-size: 8.8px; }
+  tbody tr:nth-child(even) { background: #F7FAF9; }
+  tr.tot td { font-weight: bold; background: #EEF3F1; border-top: 1.5px solid #087F5B; border-bottom: 1.5px solid #087F5B; }
   footer { margin-top: 12px; font-size: 8.5px; color: #555; display: flex; justify-content: space-between; border-top: 1px solid #DDD; padding-top: 5px; }
   </style></head><body>
   <header>

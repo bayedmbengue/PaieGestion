@@ -22,7 +22,7 @@ const isAppFrame = (e) => win && !win.isDestroyed() && e.sender === win.webConte
 // ───────────────────────── Fenêtre ─────────────────────────
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 860, minWidth: 1100, minHeight: 680, title: 'PaieGestion', backgroundColor: '#F0F5FA', show: false,
+    width: 1360, height: 860, minWidth: 1100, minHeight: 680, title: 'PaieGestion', backgroundColor: '#F5F8F7', show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.once('ready-to-show', () => win.show());

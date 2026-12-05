@@ -678,7 +678,7 @@ async function tabRubriquesCatalogue() {
   const yes = (v) => (v ? '<span class="badge ok">Oui</span>' : '<span class="badge">Non</span>');
   const accounts = [['', '— par défaut —']].concat(plan.filter((c) => c.Actif).map((c) => [c.Compte, `${c.Compte} — ${c.Libelle}`]));
 
-  $('#tabc').innerHTML = `<div class="banner" style="background:#E3F0FB;color:#12263F">Définissez ici le <b>catalogue des rubriques</b> (primes, indemnités, retenues) : mode de calcul, soumission indépendante à l'<b>IR</b>, aux <b>cotisations sociales</b> (IPRES/CSS/IPM) et à la <b>CFCE / TRIMF</b>, plafond d'exonération mensuel et compte comptable. Affectez-les ensuite aux employés dans l'onglet « Affectations aux employés » ou depuis leur fiche.</div>
+  $('#tabc').innerHTML = `<div class="banner" style="background:#DDF5EA;color:#07543F">Définissez ici le <b>catalogue des rubriques</b> (primes, indemnités, retenues) : mode de calcul, soumission indépendante à l'<b>IR</b>, aux <b>cotisations sociales</b> (IPRES/CSS/IPM) et à la <b>CFCE / TRIMF</b>, plafond d'exonération mensuel et compte comptable. Affectez-les ensuite aux employés dans l'onglet « Affectations aux employés » ou depuis leur fiche.</div>
     <div class="bar"><h2>Catalogue des rubriques</h2>
       <input id="rq" type="search" placeholder="Rechercher code ou libellé…" value="${esc(state.rubQ)}">
       <select id="rt"><option value="">Tous les types</option>${Object.entries(TYPE_RUB).map(([k, v]) => `<option value="${k}" ${state.rubType === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
@@ -885,7 +885,7 @@ async function tabCategories(kind) {
   const rows = isCat ? all.categories : all.classes;
   const k = isCat ? 'categorie' : 'classe';
   const yes = (v) => (v ? '<span class="badge ok">Oui</span>' : '<span class="badge">Non</span>');
-  $('#tabc').innerHTML = `<div class="banner" style="background:#E3F0FB;color:#12263F">${isCat
+  $('#tabc').innerHTML = `<div class="banner" style="background:#DDF5EA;color:#07543F">${isCat
     ? "Les catégories (1 à 8 et hors catégorie) viennent de la convention collective ; adaptez la liste à votre entreprise. Le <b>salaire minimum</b> est facultatif : s'il est renseigné, l'application avertit quand le salaire de base d'un employé lui est inférieur."
     : "Les classes professionnelles (ou échelons) s'ajoutent à la catégorie dans la fiche de l'employé et sur le bulletin. Créez celles de votre entreprise."}</div>
     <div class="bar"><h2>${isCat ? 'Catégories professionnelles' : 'Classes professionnelles'}</h2><span class="sp"></span>${can('admin') ? '<button class="p" id="addc">+ Ajouter</button>' : ''}</div>
@@ -1063,7 +1063,7 @@ async function tabComptes() {
   const accounts = plan.filter((c) => c.Actif).map((c) => [c.Compte, `${c.Compte} — ${c.Libelle}`]);
   const LABEL = { COMPTE_REMUNERATION_DUE: 'Rémunérations dues (net à payer)', CODE_JOURNAL: 'Code du journal', COMPTE_GAIN_DEFAUT: 'Gains sans compte (débit)', COMPTE_RETENUE_DEFAUT: 'Retenues sans compte (crédit)',
     COMPTE_COTIS_SAL_DEFAUT: 'Cotisations salariales sans compte (crédit)', COMPTE_IMPOT_DEFAUT: 'Impôts sans compte (crédit)', COMPTE_CHARGE_PAT_DEFAUT: 'Charges patronales sans compte (débit)', COMPTE_ORGANISME_PAT_DEFAUT: 'Organismes sans compte (crédit)' };
-  $('#tabc').innerHTML = `<div class="banner" style="background:#E3F0FB;color:#12263F">Comptes proposés d'après le SYSCOHADA : <b>à faire valider par votre comptable</b> avant d'importer les écritures dans votre logiciel comptable.</div>
+  $('#tabc').innerHTML = `<div class="banner" style="background:#DDF5EA;color:#07543F">Comptes proposés d'après le SYSCOHADA : <b>à faire valider par votre comptable</b> avant d'importer les écritures dans votre logiciel comptable.</div>
     <div class="bar"><h2>Paramètres généraux</h2></div>
     <div class="tw" style="max-height:none"><table><thead><tr><th>Paramètre</th><th>Valeur</th><th></th></tr></thead><tbody>
     ${params.map((p) => `<tr><td>${esc(LABEL[p.Cle] || p.Cle)}</td><td><b>${esc(p.Valeur)}</b></td><td class="n">${admin ? `<button class="s" data-ep="${esc(p.Cle)}">Modifier</button>` : ''}</td></tr>`).join('')}</tbody></table></div>

@@ -56,15 +56,15 @@ function bulletinsDocument(data) {
   @page { size: A4; margin: 12mm; }
   * { box-sizing: border-box; } body { font-family: Arial, Helvetica, sans-serif; font-size: 11px; color: #111; margin: 0; }
   .page { page-break-after: always; } .page:last-child { page-break-after: auto; }
-  header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0D47A1; padding-bottom: 8px; margin-bottom: 10px; }
-  h1 { font-size: 16px; margin: 0 0 3px; color: #0D47A1; } h2 { font-size: 15px; margin: 0; } .s { color: #444; font-size: 10px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #087F5B; padding-bottom: 8px; margin-bottom: 10px; }
+  h1 { font-size: 16px; margin: 0 0 3px; color: #087F5B; } h2 { font-size: 15px; margin: 0; } .s { color: #444; font-size: 10px; }
   .titre { text-align: right; } table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
   .info td { border: 1px solid #999; padding: 6px 8px; vertical-align: top; width: 33%; line-height: 1.5; }
-  .lignes th { background: #0D47A1; color: #fff; padding: 5px 6px; text-align: left; font-size: 10.5px; } .lignes th:nth-child(n+2) { text-align: right; }
+  .lignes th { background: #087F5B; color: #fff; padding: 5px 6px; text-align: left; font-size: 10.5px; } .lignes th:nth-child(n+2) { text-align: right; }
   .lignes td, .pat td { padding: 4px 6px; border-bottom: 1px solid #ddd; } .n { text-align: right; white-space: nowrap; }
-  tr.sub td { font-weight: bold; background: #EEF3FA; border-top: 1px solid #999; }
-  .net td { background: #0D47A1; color: #fff; font-size: 14px; font-weight: bold; padding: 9px 10px; }
-  .pat th { text-align: left; background: #EEF3FA; padding: 4px 6px; font-size: 10px; border: 1px solid #ccc; } .pat { font-size: 10px; }
+  tr.sub td { font-weight: bold; background: #EEF3F1; border-top: 1px solid #999; }
+  .net td { background: #087F5B; color: #fff; font-size: 14px; font-weight: bold; padding: 9px 10px; }
+  .pat th { text-align: left; background: #EEF3F1; padding: 4px 6px; font-size: 10px; border: 1px solid #ccc; } .pat { font-size: 10px; }
   footer { margin-top: 14px; font-size: 9px; color: #555; text-align: center; }
   </style></head><body>${pages}</body></html>`;
 }
