@@ -104,3 +104,16 @@ Exécutez `sql/migration_09.sql` (ou laissez l'application le faire au démarrag
 * **Acomptes** (Paie mensuelle > Acomptes) : saisie de l'avance versée, reçu PDF à faire signer, retenue automatique sur le bulletin du mois (« Acompte versé le … »).
 * **Du net au brut** (page Employés) : salaire de base qui donne un net souhaité, avec les taux et barèmes en vigueur.
 * **Import Excel ou CSV** : employés (page Employés > Importer) et variables du mois (Variables du mois > Importer depuis Excel). Modèle à télécharger ; chaque ligne est contrôlée et le résultat affiché avant tout enregistrement. Formats : .xlsx (première feuille) ou .csv ; pas l'ancien .xls.
+
+## 12. Version 1.2.0 : conventions collectives
+
+Au démarrage, PaieGestion applique la migration `sql/migration_10.sql` (sinon : l'exécuter une fois dans SSMS, base PaieGestion sélectionnée).
+
+1. **Paramètres > Convention collective** : choisissez la convention de votre secteur (ex. *Systèmes Financiers Décentralisés* pour la microfinance) et cochez « Calculer automatiquement la prime d'ancienneté ».
+2. **Fiche de chaque employé** : la catégorie du contrat doit être une catégorie de la grille (`SFD-I.1` à `SFD-VII.3`). Renseignez la *date d'ancienneté* si une ancienneté antérieure est reprise.
+3. **Rubriques affectées** : retirez la prime d'ancienneté saisie à la main (elle est ignorée quand le calcul est automatique ; le Diagnostic la signale).
+4. **Faites vérifier les règles** par votre comptable, puis cliquez « Marquer vérifiée ». Les règles non vérifiées figurent dans la fiche « Paramètres à faire valider ».
+
+Calcul : prime = salaire de la grille de la catégorie (en vigueur le mois de paie) × taux. Taux SFD depuis le 1er janvier 2023 (avenant du 15 mars 2023) : 2 % après 2 ans, +1 point par an jusqu'à 7 ans, +2 points par an dès la 8e année, +3 points par an dès la 15e (7 % à 7 ans, 13 % à 10 ans, 24 % à 15 ans, 39 % à 20 ans). Avant 2023 : +1 point par an, plafonné à 30 ans.
+
+Une nouvelle grille ou une nouvelle version de règle prend effet à une date donnée ; les mois antérieurs ne changent pas.

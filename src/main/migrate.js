@@ -57,6 +57,7 @@ const MIGRATION07 = path.join(__dirname, '..', '..', 'sql', 'migration_07.sql');
 const MIGRATION06 = path.join(__dirname, '..', '..', 'sql', 'migration_06.sql');
 const MIGRATION08 = path.join(__dirname, '..', '..', 'sql', 'migration_08.sql');
 const MIGRATION09 = path.join(__dirname, '..', '..', 'sql', 'migration_09.sql');
+const MIGRATION10 = path.join(__dirname, '..', '..', 'sql', 'migration_10.sql');
 
 /** Crée les tables/colonnes des congés, catégories et comptabilité si elles manquent (nécessite le droit de créer des tables). */
 async function ensureMigration02(db) {
@@ -167,6 +168,25 @@ async function ensureMigration09(db) {
   } catch (e) {
     throw new Error("Une mise à jour de la base est nécessaire (avenants, heures supplémentaires, acomptes). Dans SSMS : sélectionnez la base « " + db.cfg.database +
       " », ouvrez le fichier « migration_09.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 10 (conventions collectives, grilles, date d'ancienneté). */
+async function migration10Ok(db) {
+  const r = (await db.query(`SELECT OBJECT_ID(N'paie.RegleConvention', N'U') AS a, OBJECT_ID(N'paie.GrilleSalaire', N'U') AS b,
+    COL_LENGTH(N'paie.Entreprise', N'PrimeAncienneteAuto') AS c, COL_LENGTH(N'paie.Employe', N'DateAnciennete') AS d`))[0];
+  if (r.a == null || r.b == null || r.c == null || r.d == null) return false;
+  return Number((await db.query(`SELECT COUNT(*) AS n FROM paie.Convention WHERE Code IN (N'CCNI_2019', N'SFD')`))[0].n) === 2;
+}
+
+/** Conventions collectives : règles datées, grilles de salaires, prime d'ancienneté automatique. */
+async function ensureMigration10(db) {
+  if (await migration10Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION10, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (conventions collectives). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_10.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
   }
 }
 
@@ -295,6 +315,7 @@ WHERE b.DateFin IS NULL AND b.Verifie = 0;
   await ensureMigration07(db);
   await ensureMigration08(db);
   await ensureMigration09(db);
+  await ensureMigration10(db);
 }
 
-module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, ensureMigration09, migration09Ok, MIGRATION09, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };
+module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, ensureMigration09, migration09Ok, MIGRATION09, ensureMigration10, migration10Ok, MIGRATION10, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };

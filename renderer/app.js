@@ -405,6 +405,7 @@ async function openEmploye(id) {
       ${chk('Cadre (IPRES complémentaire)', 'EstCadre', e.EstCadre)}${inp('N° IPRES', 'NumeroIPRES', e.NumeroIPRES || '')}${inp('N° CSS', 'NumeroCSS', e.NumeroCSS || '')}
       ${inp('Service / Département', 'Departement', e.Departement || '')}${inp('Poste', 'Poste', e.Poste || '')}
       ${inp("Date d'embauche *", 'DateEmbauche', e.DateEmbauche || '', 'date', 'required')}
+      ${inp("Date d'ancienneté (si reprise d'une ancienneté antérieure)", 'DateAnciennete', e.DateAnciennete || '', 'date')}
       ${inp('Date de sortie', 'DateSortie', e.DateSortie || '', 'date')}
       ${sel('Catégorie professionnelle', 'Categorie', [['', '—']].concat(cats.categories.filter((c) => c.Actif || c.Code === e.Categorie).map((c) => [c.Code, `${c.Code} — ${c.Libelle}`])), e.Categorie || '')}
       ${sel('Classe professionnelle', 'Echelon', [['', '—']].concat(cats.classes.filter((c) => c.Actif || c.Code === e.Echelon).map((c) => [c.Code, `${c.Code} — ${c.Libelle}`])), e.Echelon || '')}
@@ -517,6 +518,14 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.2.0', 'Décembre 2026', [
+    "Conventions collectives : choix de la convention du secteur d'activité (Paramètres > Convention collective). Livrées : CCNI 2019 et convention des Systèmes Financiers Décentralisés (microfinance).",
+    "Grille des salaires par catégorie, datée : la grille SFD 2010 et le barème de janvier 2020 sont chargés ; une nouvelle grille s'ajoute sans modifier les mois passés.",
+    "Prime d'ancienneté calculée automatiquement sur chaque bulletin : salaire de la grille de la catégorie × taux de la convention (SFD depuis 2023 : 2 % à 2 ans, 7 % à 7 ans, 13 % à 10 ans, 24 % à 15 ans…).",
+    "Fiche employé : date d'ancienneté, pour reprendre une ancienneté acquise avant l'embauche.",
+    "Règles de la convention (congés, licenciement, retraite, préavis, décès) enregistrées et datées, à faire vérifier ; elles serviront au prochain lot (allocation de congé, solde de tout compte).",
+    'Diagnostic : convention choisie, employés sans catégorie de la grille, prime saisie à la main alors que le calcul est automatique.',
+  ]],
   ['1.1.0', 'Décembre 2026', [
     'Historique des contrats : un changement de salaire, de type de contrat, de catégorie ou de classe devient un avenant daté ; chaque mois est payé avec le contrat alors en vigueur.',
     'Rappel de salaire : après une augmentation rétroactive, calcul mois par mois et ajout aux variables du mois.',
@@ -687,6 +696,9 @@ async function pagePaie() {
       const per = await api('per:open', state.annee, state.mois);
       const r = await api('paie:calculer', per.Id);
       toast(`${r.count} bulletin(s) calculé(s).`);
+      if (r.avertissements && r.avertissements.length) openModal({ title: 'Points à vérifier après le calcul', wide: true,
+        body: `<ul class="plain">${r.avertissements.map((a) => `<li>${esc(a)}</li>`).join('')}</ul><p class="muted">Complétez la catégorie dans le contrat de l'employé ou la grille de la convention (Paramètres &gt; Convention collective), puis relancez le calcul.</p>`,
+        buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
       if (r.nonVerifies > 0) toast(`Attention : ${r.nonVerifies} paramètre(s) légal(aux) non vérifié(s). Contrôlez-les dans Paramètres avant d'utiliser ces bulletins.`, 'warn');
     } finally { btn.disabled = false; btn.textContent = 'Calculer la paie'; }
     await loadPaie();
@@ -896,7 +908,7 @@ const KINDS = {
   trimf: { title: 'Barème TRIMF (revenu annuel)', cols: [['SalaireMin', 'Revenu annuel de', 'n'], ['SalaireMax', 'à', 'n'], ['Montant', 'TRIMF annuelle', 'n'], ['DateDebut', 'Début', 'd'], ['DateFin', 'Fin', 'd'], ['Verifie', 'Vérifié', 'b']],
     fields: [['SalaireMin', 'Revenu annuel : de (FCFA)', 'number'], ['SalaireMax', 'Revenu annuel : à (vide = sans limite)', 'number'], ['Montant', 'TRIMF annuelle (FCFA, retenue par 12e chaque mois)', 'number'], ['DateDebut', 'Date de début', 'date'], ['DateFin', 'Date de fin', 'date'], ['Verifie', 'Barème vérifié auprès de la source officielle', 'check']] },
 };
-const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['ent', 'Entreprise'], ['users', 'Utilisateurs'], ['audit', "Journal d'audit"], ['backup', 'Sauvegarde'], ['diag', 'Diagnostic']];
+const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['conv', 'Convention collective'], ['ent', 'Entreprise'], ['users', 'Utilisateurs'], ['audit', "Journal d'audit"], ['backup', 'Sauvegarde'], ['diag', 'Diagnostic']];
 const TABS_ADMIN = new Set(['users', 'audit', 'backup', 'diag']);
 
 async function pageParams() {
@@ -907,6 +919,7 @@ async function pageParams() {
   if (KINDS[state.paramTab]) await tabKind(state.paramTab);
   else if (state.paramTab === 'cat' || state.paramTab === 'classe') await tabCategories(state.paramTab);
   else if (state.paramTab === 'ent') await tabEntreprise();
+  else if (state.paramTab === 'conv') await tabConvention();
   else if (state.paramTab === 'audit') await tabAudit();
   else if (state.paramTab === 'backup') await tabSauvegarde();
   else if (state.paramTab === 'diag') await tabDiagnostic();
@@ -1141,6 +1154,94 @@ async function tabEntreprise() {
     ${inp('NINEA', 'NINEA', e.NINEA || '')}${inp('N° employeur IPRES', 'NumeroIPRES', e.NumeroIPRES || '')}${inp('N° employeur CSS', 'NumeroCSS', e.NumeroCSS || '')}</div></fieldset>
     ${ro ? '' : '<p><button class="p" type="submit">Enregistrer</button></p>'}</form></div>`;
   $('#entf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('ent:save', formData(ev.target)); toast('Entreprise enregistrée.'); });
+}
+
+// ───────────── Convention collective ─────────────
+async function tabConvention() {
+  const d = await api('conv:detail'); const ro = !can('admin');
+  const conv = d.conventions.find((c) => c.Code === d.conventionCode);
+  const auj = today();
+  const enCours = (r) => fmtIso(r.DateDebut) <= auj && (!r.DateFin || fmtIso(r.DateFin) >= auj);
+  const regles = Object.keys(d.types).map((t) => ({ type: t, versions: d.regles.filter((r) => r.Type === t) }));
+  const dates = [...new Set(d.grilles.map((g) => fmtIso(g.DateDebut)))].sort().reverse();
+  const anc = (d.regles.find((r) => r.Type === 'ANCIENNETE' && enCours(r)) || {}).Valeur;
+  const grilleCourante = d.grilles.filter(enCours);
+  const ex = [2, 3, 5, 7, 8, 10, 15, 20, 25, 30];
+  $('#tabc').innerHTML = `<div class="bar"><h2>Convention collective</h2></div>
+    <p class="muted" style="margin:0 0 12px">La convention de votre secteur fixe la grille des salaires minimums par catégorie et plusieurs règles de calcul (prime d'ancienneté, congés, indemnités de fin de contrat). Chaque règle est datée : une révision ne modifie pas les mois déjà calculés.</p>
+    <section class="dcard"><form id="convf"><fieldset ${ro ? 'disabled' : ''}><div class="grid two">
+      ${sel("Secteur d'activité / convention appliquée", 'conventionCode', [['', '— Aucune (règles saisies à la main)']].concat(d.conventions.map((c) => [c.Code, `${c.Libelle}${c.Secteur ? ` — ${c.Secteur}` : ''}`])), d.conventionCode || '', 'span2')}
+      ${chk("Calculer automatiquement la prime d'ancienneté selon la convention", 'primeAncienneteAuto', d.primeAncienneteAuto)}
+      </div>${conv && conv.Reference ? `<p class="muted" style="margin:6px 0 0">Référence : ${esc(conv.Reference)}</p>` : ''}
+      <p class="muted" style="margin:6px 0 0">Calcul automatique : la prime est ajoutée à chaque bulletin, sur la base du salaire de la grille de la catégorie du contrat, à partir de la date d'ancienneté de l'employé (ou de sa date d'embauche). Une prime d'ancienneté saisie à la main est alors ignorée.</p>
+      ${ro ? '' : '<p style="margin:10px 0 0"><button class="p" type="submit">Enregistrer</button></p>'}</fieldset></form></section>
+    ${!conv ? '' : `
+    <div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Règles de la convention</h2></div>
+    <div class="tw"><table><thead><tr><th style="width:170px">Règle</th><th>En vigueur</th><th>Depuis</th><th>Contrôle</th><th></th></tr></thead><tbody>
+    ${regles.map(({ type, versions }) => { const r = versions.find(enCours) || versions[0];
+      return `<tr><td><b>${esc(d.types[type])}</b></td><td class="wrap">${r ? `${esc(r.Resume)}${r.Source ? `<div class="muted" style="font-size:12px;margin-top:3px">Source : ${esc(r.Source)}</div>` : ''}` : '<span class="muted">Non définie</span>'}</td>
+      <td style="white-space:nowrap">${r ? fmtDate(r.DateDebut) : ''}</td>
+      <td style="white-space:nowrap">${r ? (r.Verifie ? '<span class="badge ok">Vérifiée</span>' : '<span class="badge warn">À vérifier</span>') : ''}</td>
+      <td class="n"><div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">${ro ? '' : `${r ? `<button class="s" data-verif="${r.Id}" data-v="${r.Verifie ? 0 : 1}">${r.Verifie ? 'Annuler la vérif.' : 'Marquer vérifiée'}</button>` : ''}<button class="s" data-regle="${type}">Nouvelle version…</button>`}
+      ${versions.length > 1 ? `<button class="s" data-hist="${type}">Historique (${versions.length})</button>` : ''}</div></td></tr>`; }).join('')}
+    </tbody></table></div>
+    ${anc ? `<div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Taux de prime d'ancienneté en vigueur</h2></div>
+    <div class="tw"><table><thead><tr><th>Ancienneté</th>${ex.map((a) => `<th class="n">${a} ans</th>`).join('')}</tr></thead><tbody>
+      <tr><td>Taux</td>${ex.map((a) => `<td class="n">${String(tauxAnc(anc, a)).replace('.', ',')} %</td>`).join('')}</tr></tbody></table></div>` : ''}
+    <div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Grille des salaires</h2><span class="muted">${grilleCourante.length ? `en vigueur depuis le ${fmtDate(grilleCourante[0].DateDebut)}` : ''}</span><span class="sp"></span>
+      ${dates.length > 1 ? sel('', 'gdate', dates.map((x) => [x, `Grille du ${fmtDate(x)}`]), dates[0]) : ''}${ro ? '' : '<button class="p" id="gnew">Nouvelle grille…</button>'}</div>
+    <div class="tw" id="gtab"></div>`}`;
+  const tableGrille = (date) => {
+    const lignes = d.grilles.filter((g) => fmtIso(g.DateDebut) === date);
+    $('#gtab').innerHTML = `<table><thead><tr><th>Catégorie</th><th>Libellé</th><th class="n">Salaire minimum (FCFA)</th>${anc ? '<th class="n">Prime à 10 ans</th>' : ''}<th>Source</th></tr></thead><tbody>
+      ${lignes.map((g) => `<tr><td>${esc(g.CategorieCode)}</td><td>${esc(g.Libelle || '')}</td><td class="n">${fmt2(g.Montant)}</td>${anc ? `<td class="n">${fmt(g.Montant * tauxAnc(anc, 10) / 100)}</td>` : ''}<td class="muted">${esc(g.Source || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune grille saisie.</td></tr>'}</tbody></table>`;
+  };
+  if (conv) { tableGrille(dates[0] || ''); if ($('[name=gdate]')) $('[name=gdate]').onchange = (ev) => tableGrille(ev.target.value); }
+  $('#convf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('conv:choisir', formData(ev.target)); toast('Convention enregistrée.'); tabConvention(); });
+  document.querySelectorAll('[data-verif]').forEach((b) => { b.onclick = guard(async () => { await api('conv:verifier', b.dataset.verif, b.dataset.v === '1'); tabConvention(); }); });
+  document.querySelectorAll('[data-hist]').forEach((b) => { b.onclick = () => {
+    const v = d.regles.filter((r) => r.Type === b.dataset.hist);
+    openModal({ title: `Historique — ${d.types[b.dataset.hist]}`, wide: true, body: `<div class="tw"><table><thead><tr><th>Du</th><th>Au</th><th>Règle</th><th>Source</th></tr></thead><tbody>
+      ${v.map((r) => `<tr><td style="white-space:nowrap">${fmtDate(r.DateDebut)}</td><td style="white-space:nowrap">${r.DateFin ? fmtDate(r.DateFin) : 'en cours'}</td><td class="wrap">${esc(r.Resume)}</td><td class="wrap muted">${esc(r.Source || '')}</td></tr>`).join('')}</tbody></table></div>`,
+      buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
+  }; });
+  document.querySelectorAll('[data-regle]').forEach((b) => { b.onclick = () => {
+    const type = b.dataset.regle; const r = d.regles.find((x) => x.Type === type && enCours(x)) || d.regles.find((x) => x.Type === type);
+    openModal({ title: `Nouvelle version — ${d.types[type]}`, wide: true,
+      body: `<p class="muted">La version en vigueur s'arrêtera la veille de la date d'effet. Les mois déjà calculés ne sont pas modifiés. Format : JSON (reprenez la version actuelle et changez les valeurs).</p>
+        <form id="rgf" class="grid two">${inp("Date d'effet *", 'dateDebut', '', 'date', 'required')}${inp('Source (texte, avenant, article)', 'source', '')}
+        <label class="f span2"><span>Règle</span><textarea name="valeur" rows="10" style="font-family:monospace;font-size:12px">${esc(JSON.stringify(r ? r.Valeur : {}, null, 2))}</textarea></label></form>`,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => {
+        const f = formData($('#rgf')); await api('conv:regle', { type, ...f }); toast('Règle enregistrée (à vérifier).'); tabConvention(); return true; } }] });
+  }; });
+  if ($('#gnew')) $('#gnew').onclick = () => {
+    const cur = new Map(grilleCourante.map((g) => [g.CategorieCode, g]));
+    const codes = [...new Set(d.grilles.map((g) => g.CategorieCode))].sort();
+    openModal({ title: 'Nouvelle grille des salaires', wide: true,
+      body: `<p class="muted">Saisissez les nouveaux salaires minimums. La grille actuelle reste appliquée aux mois antérieurs à la date d'effet.</p>
+        <form id="gnf"><div class="grid two">${inp("Date d'effet *", 'dateDebut', '', 'date', 'required')}${inp('Source (accord, avenant)', 'source', '')}</div>
+        <div class="tw" style="max-height:50vh"><table><thead><tr><th>Catégorie</th><th class="n">Actuel</th><th class="n">Nouveau montant</th></tr></thead><tbody>
+        ${codes.map((c) => `<tr><td>${esc(c)} <span class="muted">${esc((cur.get(c) || {}).Libelle || '')}</span></td><td class="n">${cur.get(c) ? fmt2(cur.get(c).Montant) : ''}</td>
+          <td class="n"><input name="m_${esc(c)}" type="number" step="0.01" min="0" value="${cur.get(c) ? cur.get(c).Montant : ''}" style="width:140px;text-align:right"></td></tr>`).join('')}
+        </tbody></table></div></form>`,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer la grille', cls: 'p', onClick: async () => {
+        const f = formData($('#gnf')); const montants = {};
+        for (const [k, v] of Object.entries(f)) if (k.startsWith('m_') && v !== '' && Number(v) !== Number((cur.get(k.slice(2)) || {}).Montant)) montants[k.slice(2)] = Number(v);
+        await api('conv:grille', { dateDebut: f.dateDebut, source: f.source, montants }); toast('Nouvelle grille enregistrée.'); tabConvention(); return true; } }] });
+  };
+}
+const fmtIso = (v) => (v ? String(v instanceof Date ? v.toISOString() : v).slice(0, 10) : '');
+const fmt2 = (n) => { const x = Number(n); const d = Number.isInteger(x) ? 0 : 2; return new Intl.NumberFormat('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d }).format(x); };
+/** Même calcul que convention.tauxAnciennete (serveur), pour l'affichage du barème. */
+function tauxAnc(r, annees) {
+  const debut = Number(r.debutAnnees) || 0; let n = annees;
+  if (n < debut) return 0;
+  if (Number(r.plafondAnnees) > 0) n = Math.min(n, Number(r.plafondAnnees));
+  const pal = (r.paliers || []).slice().sort((a, b) => a.deAnnee - b.deAnnee);
+  const pts = (y) => { let p = 0; for (const x of pal) if (y >= x.deAnnee) p = Number(x.points); return p; };
+  if (r.mode === 'TAUX_X_ANNEES') return Math.round(pts(n) * n * 100) / 100;
+  let t = Number(r.tauxDebut) || 0; for (let y = debut + 1; y <= n; y++) t += pts(y);
+  return Math.round(t * 100) / 100;
 }
 
 async function tabUsers() {

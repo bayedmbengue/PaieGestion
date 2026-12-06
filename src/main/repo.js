@@ -3,6 +3,7 @@ const calc = require('./calc');
 const { hashPassword, verifyPassword, validatePassword } = require('./auth');
 const { calcPartsTrimf } = require('./parts');
 const conges = require('./conges');
+const convention = require('./convention');
 const compta = require('./compta');
 const rubriques = require('./rubriques');
 
@@ -108,6 +109,7 @@ async function saveEmploye(db, d, user) {
   if (!matricule || !nom || !prenom) throw new Error('Matricule, nom et prénom sont obligatoires.');
   const embauche = isoDate(d.DateEmbauche);
   if (!embauche) throw new Error("La date d'embauche est obligatoire.");
+  if (isoDate(d.DateAnciennete) && isoDate(d.DateAnciennete) > embauche) throw new Error("La date d'ancienneté ne peut pas être postérieure à la date d'embauche (elle sert à reprendre une ancienneté acquise avant).");
   const salaire = num(d.SalaireBase);
   if (salaire <= 0) throw new Error('Le salaire de base doit être supérieur à 0.');
   const parts = num(d.NombreParts, 1);
@@ -125,21 +127,21 @@ async function saveEmploye(db, d, user) {
         Sit: sit, Conj: sit === 'M' && d.ConjointTravaille ? 1 : 0, Enf: Math.max(0, Math.min(20, Math.trunc(num(d.NombreEnfants)))), Parts: parts, Cadre: d.EstCadre ? 1 : 0,
         Ipres: str(d.NumeroIPRES, 30), Css: str(d.NumeroCSS, 30), Mode: mode, Banque: str(d.Banque, 100), Compte: str(d.NumeroCompte, 40),
         Dep: await lookupId(run, 'Departement', d.Departement), Poste: await lookupId(run, 'Poste', d.Poste),
-        Emb: embauche, Sortie: isoDate(d.DateSortie),
+        Emb: embauche, Sortie: isoDate(d.DateSortie), Anc: isoDate(d.DateAnciennete) || null,
       };
       let id = d.Id ? Number(d.Id) : null;
       if (id) {
         await run(`UPDATE paie.Employe SET Matricule=@Matricule, Nom=@Nom, Prenom=@Prenom, Sexe=@Sexe, DateNaissance=@DateNaissance,
           NumeroCNI=@CNI, Telephone=@Tel, Adresse=@Adr, SituationFamiliale=@Sit, ConjointTravaille=@Conj, NombreEnfants=@Enf, NombreParts=@Parts, EstCadre=@Cadre,
           NumeroIPRES=@Ipres, NumeroCSS=@Css, ModePaiement=@Mode, Banque=@Banque, NumeroCompte=@Compte,
-          DepartementId=@Dep, PosteId=@Poste, DateEmbauche=@Emb, DateSortie=@Sortie WHERE Id=@Id`, { ...p, Id: id });
+          DepartementId=@Dep, PosteId=@Poste, DateEmbauche=@Emb, DateSortie=@Sortie, DateAnciennete=@Anc WHERE Id=@Id`, { ...p, Id: id });
       } else {
         id = (await run(`INSERT INTO paie.Employe (Matricule, Nom, Prenom, Sexe, DateNaissance, NumeroCNI, Telephone, Adresse,
           SituationFamiliale, ConjointTravaille, NombreEnfants, NombreParts, EstCadre, NumeroIPRES, NumeroCSS, ModePaiement, Banque, NumeroCompte,
-          DepartementId, PosteId, DateEmbauche, DateSortie)
+          DepartementId, PosteId, DateEmbauche, DateSortie, DateAnciennete)
           OUTPUT INSERTED.Id
           VALUES (@Matricule, @Nom, @Prenom, @Sexe, @DateNaissance, @CNI, @Tel, @Adr, @Sit, @Conj, @Enf, @Parts, @Cadre, @Ipres, @Css,
-                  @Mode, @Banque, @Compte, @Dep, @Poste, @Emb, @Sortie)`, p))[0].Id;
+                  @Mode, @Banque, @Compte, @Dep, @Poste, @Emb, @Sortie, @Anc)`, p))[0].Id;
       }
       // Contrat actif : mis à jour sur place, ou créé
       // Catégorie et classe professionnelle (codes définis dans Paramètres) ; avertissement si le salaire est sous le minimum de la catégorie
@@ -612,6 +614,7 @@ async function unverifiedCount(db) {
 
 async function calculerPeriode(db, periodeId, user) {
   const nonVerifies = await unverifiedCount(db);
+  const avertissements = [];
   const count = await db.tx(async (run) => {
     const per = (await run('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Id=@id', { id: periodeId }))[0];
     if (!per) throw new Error('Période introuvable.');
@@ -621,11 +624,23 @@ async function calculerPeriode(db, periodeId, user) {
     const { debut, fin } = monthBounds(per.Annee, per.Mois);
     const p = await loadParams(run, debut);
     const rub = Object.fromEntries((await run('SELECT Id, Code, Libelle, Ordre FROM paie.Rubrique')).map((r) => [r.Code, r]));
+    // Convention collective : prime d'ancienneté calculée automatiquement si l'entreprise l'a choisi
+    const conv = await convention.enVigueur(run, fin);
+    const regleAnc = conv.primeAncienneteAuto ? conv.regles.ANCIENNETE || null : null;
+    let rubAnc = null; let grilleAnc = null; let minimumsCat = null;
+    if (regleAnc) {
+      rubAnc = (await run(`SELECT Id, Code, Libelle, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, ProrataJours, Ordre
+        FROM paie.Rubrique WHERE Code = N'PRIME_ANC'`))[0];
+      if (!rubAnc) throw new Error("Rubrique « PRIME_ANC » (prime d'ancienneté) introuvable : elle sert au calcul automatique de la convention.");
+      grilleAnc = await convention.grille(run, conv.convention.Id, fin);
+      minimumsCat = new Map((await run('SELECT Code, SalaireMinimum FROM paie.Categorie WHERE SalaireMinimum > 0')).map((c) => [String(c.Code).toUpperCase(), Number(c.SalaireMinimum)]));
+    }
 
     const employes = await run(`
-      SELECT e.Id, e.EstCadre, e.NombreParts, e.SituationFamiliale, e.ConjointTravaille, e.DateSortie, k.SalaireBase, k.HeuresMensuelles
+      SELECT e.Id, e.Matricule, e.Nom, e.Prenom, e.EstCadre, e.NombreParts, e.SituationFamiliale, e.ConjointTravaille, e.DateSortie,
+             e.DateEmbauche, e.DateAnciennete, k.SalaireBase, k.HeuresMensuelles, k.Categorie
       FROM paie.Employe e
-      CROSS APPLY (SELECT TOP 1 SalaireBase, HeuresMensuelles FROM paie.Contrat c WHERE c.EmployeId = e.Id AND c.EstActif = 1
+      CROSS APPLY (SELECT TOP 1 SalaireBase, HeuresMensuelles, Categorie FROM paie.Contrat c WHERE c.EmployeId = e.Id AND c.EstActif = 1
                    AND c.DateDebut <= @fin AND (c.DateFin IS NULL OR c.DateFin >= @debut) ORDER BY c.DateDebut DESC) k
       WHERE e.Actif = 1 AND e.DateEmbauche <= @fin AND (e.DateSortie IS NULL OR e.DateSortie >= @debut)`, { debut, fin });
 
@@ -677,6 +692,23 @@ async function calculerPeriode(db, periodeId, user) {
         const mens = rubriques.mensualitePret(l.MontantPret, l.DureeMois, idx);
         if (mens <= 0) { lignes.splice(i, 1); continue; }
         l.Montant = mens; l.Libelle = `${l.Libelle} (${idx + 1}/${l.DureeMois})`;
+      }
+      // Prime d'ancienneté de la convention : remplace toute saisie manuelle de la rubrique PRIME_ANC
+      if (regleAnc) {
+        lignes = lignes.filter((l) => l.Code !== 'PRIME_ANC');
+        const annees = convention.anneesCompletes(e.DateAnciennete || e.DateEmbauche, fin);
+        const taux = convention.tauxAnciennete(regleAnc, annees);
+        if (taux > 0) {
+          const cat = String(e.Categorie || '').toUpperCase();
+          const base = regleAnc.base === 'SALAIRE_BASE' ? Number(e.SalaireBase) : (grilleAnc.get(cat) || minimumsCat.get(cat) || 0);
+          if (!(base > 0)) {
+            avertissements.push(`${e.Matricule} ${e.Nom} ${e.Prenom} : prime d'ancienneté non calculée (${annees} ans) — ${cat ? `catégorie « ${cat} » absente de la grille` : 'aucune catégorie dans le contrat'}.`);
+          } else {
+            lignes.push({ RubriqueId: rubAnc.Id, Code: 'PRIME_ANC', Libelle: `${rubAnc.Libelle} (${annees} ans)`, Type: 'GAIN', ModeCalcul: 'AUTO',
+              Imposable: rubAnc.Imposable, SoumisCotisation: rubAnc.SoumisCotisation, SoumisCfceTrimf: rubAnc.SoumisCfceTrimf, PlafondExoneration: rubAnc.PlafondExoneration,
+              ProrataJours: rubAnc.ProrataJours, Ordre: rubAnc.Ordre, Montant: Math.round(base * taux / 100), Taux: null, BaseCalculee: base, TauxCalcule: taux });
+          }
+        }
       }
       // Acomptes versés à retenir sur cette paie : une ligne de retenue par acompte
       const acomptes = await run('SELECT DateVersement, Montant FROM paie.Acompte WHERE EmployeId = @id AND PeriodeId = @per ORDER BY DateVersement, Id', { id: e.Id, per: periodeId });
@@ -745,7 +777,7 @@ async function calculerPeriode(db, periodeId, user) {
     return employes.length;
   });
   await audit(db, user, 'CALCUL', 'PeriodePaie', periodeId, `${count} bulletins`);
-  return { count, nonVerifies };
+  return { count, nonVerifies, avertissements };
 }
 
 const journal = (db, periodeId) => db.query(`

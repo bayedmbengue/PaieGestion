@@ -4,7 +4,8 @@
  * paramètres à valider, intégrité des bulletins archivés, sauvegarde, cohérence des données.
  * Lecture seule : aucune donnée n'est modifiée.
  */
-const { migration08Ok, migration09Ok } = require('./migrate');
+const { migration08Ok, migration09Ok, migration10Ok } = require('./migrate');
+const convention = require('./convention');
 const archive = require('./archive');
 const sauvegarde = require('./sauvegarde');
 const { reportToHtml } = require('./rapports');
@@ -49,8 +50,9 @@ async function executer(db) {
     const manque = [];
     if (!(await migration08Ok(db))) manque.push('08');
     if (!(await migration09Ok(db))) manque.push('09');
+    if (!(await migration10Ok(db))) manque.push('10');
     return manque.length ? { etat: 'erreur', detail: `Migration(s) non appliquée(s) : ${manque.join(', ')}. Exécutez les fichiers sql/migration_${manque.join('.sql, sql/migration_')}.sql dans SSMS.` }
-      : { etat: 'ok', detail: 'Toutes les mises à jour (migrations 02 à 09) sont appliquées.' };
+      : { etat: 'ok', detail: 'Toutes les mises à jour (migrations 02 à 10) sont appliquées.' };
   });
 
   await push('Paramètres légaux', 'Valeurs à faire valider', async () => {
@@ -59,6 +61,28 @@ async function executer(db) {
     const n = Number(r.p) + Number(r.i) + Number(r.t);
     return n ? { etat: 'alerte', detail: `${n} valeur(s) en vigueur non vérifiée(s) (${r.p} paramètre(s), ${r.i} tranche(s) IR, ${r.t} tranche(s) TRIMF). Imprimez la fiche « Paramètres à faire valider » pour votre comptable.` }
       : { etat: 'ok', detail: 'Toutes les valeurs en vigueur sont marquées vérifiées.' };
+  });
+
+  await push('Convention collective', 'Convention de l\'entreprise', async () => {
+    const c = await convention.enVigueur((t, x) => db.query(t, x), new Date().toISOString().slice(0, 10));
+    if (!c.convention) return { etat: 'alerte', detail: 'Aucune convention choisie : Paramètres > Convention collective.' };
+    const nv = Object.values(c.regles).filter((r) => !r._verifie).length;
+    return { etat: nv ? 'alerte' : 'ok', detail: `${c.convention.Libelle}${c.primeAncienneteAuto ? ' · prime d\'ancienneté calculée automatiquement' : ''}${nv ? ` · ${nv} règle(s) en vigueur à faire vérifier` : ' · règles vérifiées'}.` };
+  });
+
+  await push('Convention collective', 'Prime d\'ancienneté', async () => {
+    const c = await convention.enVigueur((t, x) => db.query(t, x), new Date().toISOString().slice(0, 10));
+    if (!c.convention || !c.primeAncienneteAuto) return { etat: 'ok', detail: 'Calcul automatique non activé : la prime est saisie dans les rubriques.' };
+    const manuels = Number((await db.query(`SELECT COUNT(DISTINCT er.EmployeId) AS n FROM paie.EmployeRubrique er JOIN paie.Rubrique r ON r.Id = er.RubriqueId
+      WHERE r.Code = N'PRIME_ANC' AND er.Actif = 1 AND (er.DateFin IS NULL OR er.DateFin >= CAST(GETDATE() AS DATE))`))[0].n);
+    const sansCat = await db.query(`SELECT e.Matricule, e.Nom, e.Prenom, k.Categorie FROM paie.Employe e
+      OUTER APPLY (SELECT TOP 1 Categorie FROM paie.Contrat c WHERE c.EmployeId = e.Id AND c.EstActif = 1 ORDER BY c.DateDebut DESC) k
+      WHERE e.Actif = 1 AND (k.Categorie IS NULL OR k.Categorie = N'' OR NOT EXISTS (SELECT 1 FROM paie.GrilleSalaire g JOIN paie.Convention v ON v.Id = g.ConventionId
+        WHERE v.Code = @c AND g.CategorieCode = k.Categorie) AND NOT EXISTS (SELECT 1 FROM paie.Categorie x WHERE x.Code = k.Categorie AND x.SalaireMinimum > 0))`, { c: c.convention.Code });
+    const msgs = [];
+    if (sansCat.length) msgs.push(`${sansCat.length} employé(s) sans catégorie de la grille (prime non calculée) : ${sansCat.slice(0, 4).map((x) => `${x.Nom} ${x.Prenom}`).join(', ')}${sansCat.length > 4 ? '…' : ''}`);
+    if (manuels) msgs.push(`${manuels} employé(s) ont encore une prime d'ancienneté saisie à la main : elle est ignorée, retirez-la des rubriques affectées`);
+    return msgs.length ? { etat: 'alerte', detail: msgs.join(' ; ') + '.' } : { etat: 'ok', detail: 'Tous les employés actifs ont une catégorie de la grille.' };
   });
 
   await push('Bulletins archivés', 'Empreintes des bulletins clôturés', async () => {
@@ -114,16 +138,24 @@ async function executer(db) {
   return { date: new Date().toISOString(), checks, resume: { ok: n('ok'), alerte: n('alerte'), erreur: n('erreur') } };
 }
 
+const { resumeRegle } = convention;
+
 /** Fiche PDF des paramètres légaux et barèmes non vérifiés, à faire viser par un comptable. */
 async function ficheValidation(db, entreprise) {
   const p = await db.query(`SELECT Code, Libelle, Valeur, DateDebut, Source FROM paie.ParametreLegal WHERE Verifie = 0 AND DateFin IS NULL ORDER BY Code`);
   const ir = await db.query('SELECT TrancheMin, TrancheMax, Taux, DateDebut FROM paie.BaremeIR WHERE Verifie = 0 AND DateFin IS NULL ORDER BY TrancheMin');
   const tr = await db.query('SELECT SalaireMin, SalaireMax, Montant, DateDebut FROM paie.BaremeTRIMF WHERE Verifie = 0 AND DateFin IS NULL ORDER BY SalaireMin');
+  let rc = [];
+  try {
+    rc = await db.query(`SELECT r.Type, r.Valeur, r.DateDebut, r.Source FROM paie.RegleConvention r JOIN paie.Convention c ON c.Id = r.ConventionId
+      JOIN paie.Entreprise e ON e.ConventionCode = c.Code AND e.Id = 1 WHERE r.Verifie = 0 AND r.DateFin IS NULL ORDER BY r.Type`);
+  } catch (e) { /* migration 10 absente */ }
   const num = (v) => (v == null ? 'sans limite' : new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 }).format(Number(v)).replace(/[  ]/g, ' '));
   const date = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '');
   const rows = [
     ...p.map((r) => ({ Objet: r.Code, Libelle: r.Libelle, Valeur: num(r.Valeur), Depuis: date(r.DateDebut), Source: r.Source || '', Confirme: '', Visa: '' })),
     ...ir.map((r) => ({ Objet: 'Barème IR', Libelle: `Tranche de ${num(r.TrancheMin)} à ${num(r.TrancheMax)} FCFA / an`, Valeur: `${num(r.Taux)} %`, Depuis: date(r.DateDebut), Source: '', Confirme: '', Visa: '' })),
+    ...rc.map((r) => ({ Objet: 'Convention', Libelle: convention.TYPES[r.Type] || r.Type, Valeur: resumeRegle(r.Type, JSON.parse(r.Valeur)), Depuis: date(r.DateDebut), Source: r.Source || '', Confirme: '', Visa: '' })),
     ...tr.map((r) => ({ Objet: 'Barème TRIMF', Libelle: `Revenu annuel de ${num(r.SalaireMin)} à ${num(r.SalaireMax)} FCFA`, Valeur: `${num(r.Montant)} FCFA / an`, Depuis: date(r.DateDebut), Source: '', Confirme: '', Visa: '' })),
   ];
   const report = {
@@ -143,4 +175,4 @@ async function ficheValidation(db, entreprise) {
   return reportToHtml(report, entreprise);
 }
 
-module.exports = { executer, ficheValidation, controle };
+module.exports = { executer, ficheValidation, controle, resumeRegle };

@@ -12,6 +12,7 @@ const sauvegarde = require('./sauvegarde');
 const diagnostic = require('./diagnostic');
 const complements = require('./complements');
 const importation = require('./importation');
+const convention = require('./convention');
 const { calcParts } = require('./parts');
 const conges = require('./conges');
 const { bulletinsDocument } = require('./bulletin');
@@ -244,6 +245,13 @@ function registerApi(handle, E) {
   handle('params:delete', 'admin', (kind, id) => repo.deleteRow(db, kind, id, E.user()));
   handle('ent:get', 'read', () => repo.getEntreprise(db));
   handle('ent:save', 'admin', (d) => repo.saveEntreprise(db, d, E.user()));
+
+  // ── Convention collective
+  handle('conv:detail', 'read', () => convention.detail(db));
+  handle('conv:choisir', 'admin', (d) => convention.choisir(db, d || {}, E.user(), repo.audit));
+  handle('conv:regle', 'admin', (d) => convention.enregistrerRegle(db, d || {}, E.user(), repo.audit));
+  handle('conv:verifier', 'admin', (id, v) => convention.marquerVerifiee(db, Number(id), !!v, E.user(), repo.audit));
+  handle('conv:grille', 'admin', (d) => convention.enregistrerGrille(db, d || {}, E.user(), repo.audit));
 
   // ── Rappels de salaire, acomptes, du net au brut
   handle('contrat:rappel', 'read', (employeId) => complements.calculerRappel(db, Number(employeId)));

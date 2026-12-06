@@ -30,6 +30,7 @@ function fake(absences) {
     if (/DELETE FROM paie\.BulletinPaie/.test(sql)) return [];
     if (/INSERT INTO paie\.BulletinPaie/.test(sql)) { inserted.bulletins.push(p); return [{ Id: 99 }]; }
     if (/INSERT INTO paie\.LigneBulletin/.test(sql)) { inserted.lignes.push(p); return []; }
+    if (/SELECT ConventionCode, PrimeAncienneteAuto FROM paie\.Entreprise/.test(sql)) return [{ ConventionCode: null, PrimeAncienneteAuto: false }];
     if (/FROM paie\.Acompte/.test(sql)) return [];
     throw new Error('Requête inattendue : ' + sql.slice(0, 80));
   };
