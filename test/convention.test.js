@@ -177,3 +177,29 @@ test("catégories : le minimum d'une catégorie de la grille ne se modifie pas d
   await assert.rejects(repo.saveCategorie(db, 'categorie', { Id: 3, Libelle: 'Cadres', SalaireMinimum: 128500, Actif: true }, null), /grille de la convention/);
   await repo.saveCategorie(db, 'categorie', { Id: 3, Libelle: 'Cadres dirigeants', SalaireMinimum: 159387.9, Actif: true }, null);   // libellé seul : accepté
 });
+
+test('grille saisie par erreur : la plus récente se supprime et la précédente redevient en vigueur', async () => {
+  const sqls = [];
+  const db = {
+    async query(sql) {
+      if (/SELECT ConventionCode FROM paie\.Entreprise/.test(sql)) return [{ ConventionCode: 'SFD' }];
+      if (/SELECT Id FROM paie\.Convention/.test(sql)) return [{ Id: 2 }];
+      if (/MAX\(DateDebut\)/.test(sql)) return [{ d: '2026-12-01' }];
+      if (/COUNT\(DISTINCT DateDebut\)/.test(sql)) return [{ n: 3 }];
+      return [];
+    },
+    async tx(fn) {
+      return fn(async (sql, p) => {
+        sqls.push([sql.replace(/\s+/g, ' ').trim(), p]);
+        if (/SELECT CategorieCode FROM paie\.GrilleSalaire/.test(sql)) return [{ CategorieCode: 'SFD-VII.1' }];
+        if (/SELECT TOP 1 Id, Montant/.test(sql)) return [{ Id: 40, Montant: 159387.9 }];
+        return [];
+      });
+    },
+  };
+  await assert.rejects(C.supprimerGrille(db, { dateDebut: '2020-01-01' }, null, async () => {}), /plus récente/);
+  await C.supprimerGrille(db, { dateDebut: '2026-12-01' }, null, async () => {});
+  assert.ok(sqls.some(([s]) => /^DELETE FROM paie\.GrilleSalaire/.test(s)));
+  assert.ok(sqls.some(([s, p]) => /SET DateFin = NULL/.test(s) && p.id === 40));
+  assert.ok(sqls.some(([s, p]) => /UPDATE paie\.Categorie SET SalaireMinimum/.test(s) && p.m === 159387.9));
+});

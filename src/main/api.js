@@ -252,6 +252,8 @@ function registerApi(handle, E) {
   handle('conv:regle', 'admin', (d) => convention.enregistrerRegle(db, d || {}, E.user(), repo.audit));
   handle('conv:verifier', 'admin', (id, v) => convention.marquerVerifiee(db, Number(id), !!v, E.user(), repo.audit));
   handle('conv:grille', 'admin', (d) => convention.enregistrerGrille(db, d || {}, E.user(), repo.audit));
+  handle('conv:grilleSuppr', 'admin', (d) => convention.supprimerGrille(db, d || {}, E.user(), repo.audit));
+  handle('conv:regleSuppr', 'admin', (id) => convention.supprimerRegle(db, Number(id), E.user(), repo.audit));
 
   // ── Rappels de salaire, acomptes, du net au brut
   handle('contrat:rappel', 'read', (employeId) => complements.calculerRappel(db, Number(employeId)));

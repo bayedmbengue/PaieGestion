@@ -167,7 +167,7 @@ async function enregistrerGrille(db, { dateDebut, source, montants }, user, audi
   await db.tx(async (run) => {
     for (const [code, m] of lignes) {
       const cur = (await run('SELECT TOP 1 Id, DateDebut FROM paie.GrilleSalaire WHERE ConventionId=@c AND CategorieCode=@k AND DateFin IS NULL ORDER BY DateDebut DESC', { c: conv.Id, k: code }))[0];
-      if (cur && iso(cur.DateDebut) >= d) throw new Error(`Catégorie ${code} : la date d'effet doit être postérieure à la grille en vigueur.`);
+      if (cur && iso(cur.DateDebut) >= d) throw new Error(`Catégorie ${code} : une grille existe déjà à partir du ${iso(cur.DateDebut).split('-').reverse().join('/')}. La date d'effet doit être postérieure ; si cette grille a été saisie par erreur, supprimez-la d'abord (« Supprimer cette grille »).`);
       if (cur) await run('UPDATE paie.GrilleSalaire SET DateFin = DATEADD(DAY, -1, CAST(@d AS DATE)) WHERE Id = @id', { d, id: cur.Id });
       await run('INSERT INTO paie.GrilleSalaire (ConventionId, CategorieCode, Montant, DateDebut, Source) VALUES (@c, @k, @m, @d, @s)',
         { c: conv.Id, k: code, m, d, s: String(source || '').trim().slice(0, 200) || null });
@@ -177,4 +177,51 @@ async function enregistrerGrille(db, { dateDebut, source, montants }, user, audi
   await audit(db, user, 'MODIFICATION', 'GrilleSalaire', conv.Id, `${lignes.length} catégorie(s) à partir du ${d}`);
 }
 
-module.exports = { TYPES, resumeRegle, anneesCompletes, tauxAnciennete, joursSupplementairesAnciennete, validerRegle, enVigueur, grille, detail, choisir, enregistrerRegle, marquerVerifiee, enregistrerGrille };
+/** Convention choisie par l'entreprise (ou erreur). */
+async function conventionChoisie(db) {
+  const ent = (await db.query('SELECT ConventionCode FROM paie.Entreprise WHERE Id = 1'))[0];
+  const conv = ent && (await db.query('SELECT Id FROM paie.Convention WHERE Code = @c', { c: ent.ConventionCode }))[0];
+  if (!conv) throw new Error("Choisissez d'abord la convention de l'entreprise.");
+  return conv;
+}
+
+/**
+ * Supprime la grille la plus récente (saisie par erreur) : la grille précédente redevient en vigueur.
+ * Les bulletins déjà calculés ne changent pas ; recalculez les mois ouverts concernés.
+ */
+async function supprimerGrille(db, { dateDebut }, user, audit) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(String(dateDebut || '')) ? dateDebut : null;
+  if (!d) throw new Error('Grille introuvable.');
+  const conv = await conventionChoisie(db);
+  const der = (await db.query('SELECT MAX(DateDebut) AS d FROM paie.GrilleSalaire WHERE ConventionId = @c', { c: conv.Id }))[0];
+  if (!der || iso(der.d) !== d) throw new Error('Seule la grille la plus récente peut être supprimée.');
+  const n = Number((await db.query('SELECT COUNT(DISTINCT DateDebut) AS n FROM paie.GrilleSalaire WHERE ConventionId = @c', { c: conv.Id }))[0].n);
+  if (n < 2) throw new Error("C'est la seule grille de la convention : elle ne peut pas être supprimée.");
+  await db.tx(async (run) => {
+    const codes = (await run('SELECT CategorieCode FROM paie.GrilleSalaire WHERE ConventionId = @c AND DateDebut = @d', { c: conv.Id, d })).map((r) => r.CategorieCode);
+    await run('DELETE FROM paie.GrilleSalaire WHERE ConventionId = @c AND DateDebut = @d', { c: conv.Id, d });
+    for (const k of codes) {
+      const prev = (await run('SELECT TOP 1 Id, Montant FROM paie.GrilleSalaire WHERE ConventionId = @c AND CategorieCode = @k ORDER BY DateDebut DESC', { c: conv.Id, k }))[0];
+      if (!prev) continue;
+      await run('UPDATE paie.GrilleSalaire SET DateFin = NULL WHERE Id = @id', { id: prev.Id });
+      await run('UPDATE paie.Categorie SET SalaireMinimum = @m WHERE Code = @k', { m: prev.Montant, k });
+    }
+  });
+  await audit(db, user, 'SUPPRESSION', 'GrilleSalaire', conv.Id, `grille du ${d}`);
+}
+
+/** Supprime la version la plus récente d'une règle (saisie par erreur) : la version précédente redevient en vigueur. */
+async function supprimerRegle(db, id, user, audit) {
+  const r = (await db.query('SELECT Id, ConventionId, Type, DateDebut FROM paie.RegleConvention WHERE Id = @id', { id }))[0];
+  if (!r) throw new Error('Règle introuvable.');
+  const versions = await db.query('SELECT Id, DateDebut FROM paie.RegleConvention WHERE ConventionId = @c AND Type = @t ORDER BY DateDebut DESC', { c: r.ConventionId, t: r.Type });
+  if (versions[0].Id !== r.Id) throw new Error('Seule la version la plus récente peut être supprimée.');
+  if (versions.length < 2) throw new Error("C'est la seule version de cette règle : modifiez-la avec « Nouvelle version ».");
+  await db.tx(async (run) => {
+    await run('DELETE FROM paie.RegleConvention WHERE Id = @id', { id: r.Id });
+    await run('UPDATE paie.RegleConvention SET DateFin = NULL WHERE Id = @id', { id: versions[1].Id });
+  });
+  await audit(db, user, 'SUPPRESSION', 'RegleConvention', r.ConventionId, `${r.Type} du ${iso(r.DateDebut)}`);
+}
+
+module.exports = { supprimerGrille, supprimerRegle, TYPES, resumeRegle, anneesCompletes, tauxAnciennete, joursSupplementairesAnciennete, validerRegle, enVigueur, grille, detail, choisir, enregistrerRegle, marquerVerifiee, enregistrerGrille };

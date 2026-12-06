@@ -1200,21 +1200,31 @@ async function tabConvention() {
     <div class="tw"><table><thead><tr><th>Ancienneté</th>${ex.map((a) => `<th class="n">${a} ans</th>`).join('')}</tr></thead><tbody>
       <tr><td>Taux</td>${ex.map((a) => `<td class="n">${String(tauxAnc(anc, a)).replace('.', ',')} %</td>`).join('')}</tr></tbody></table></div>` : ''}
     <div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Grille des salaires</h2><span class="muted">${grilleCourante.length ? `en vigueur depuis le ${fmtDate(grilleCourante[0].DateDebut)}` : ''}</span><span class="sp"></span>
-      ${dates.length > 1 ? sel('', 'gdate', dates.map((x) => [x, `Grille du ${fmtDate(x)}`]), dates[0]) : ''}${ro ? '' : '<button class="p" id="gnew">Nouvelle grille…</button>'}</div>
+      ${dates.length > 1 ? sel('', 'gdate', dates.map((x, i) => [x, `Grille du ${fmtDate(x)}${i ? '' : ' (la plus récente)'}`]), dates[0]) : ''}
+      ${ro || dates.length < 2 ? '' : '<button class="d" id="gdel">Supprimer cette grille</button>'}${ro ? '' : '<button class="p" id="gnew">Nouvelle grille…</button>'}</div>
     <div class="tw" id="gtab"></div>`}`;
   const tableGrille = (date) => {
     const lignes = d.grilles.filter((g) => fmtIso(g.DateDebut) === date);
     $('#gtab').innerHTML = `<table><thead><tr><th>Catégorie</th><th>Libellé</th><th class="n">Salaire minimum (FCFA)</th>${anc ? '<th class="n">Prime à 10 ans</th>' : ''}<th>Source</th></tr></thead><tbody>
       ${lignes.map((g) => `<tr><td>${esc(g.CategorieCode)}</td><td>${esc(g.Libelle || '')}</td><td class="n">${fmt2(g.Montant)}</td>${anc ? `<td class="n">${fmt(g.Montant * tauxAnc(anc, 10) / 100)}</td>` : ''}<td class="muted">${esc(g.Source || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune grille saisie.</td></tr>'}</tbody></table>`;
   };
-  if (conv) { tableGrille(dates[0] || ''); if ($('[name=gdate]')) $('[name=gdate]').onchange = (ev) => tableGrille(ev.target.value); }
+  if (conv) {
+    tableGrille(dates[0] || '');
+    if ($('[name=gdate]')) $('[name=gdate]').onchange = (ev) => { tableGrille(ev.target.value); if ($('#gdel')) $('#gdel').hidden = ev.target.value !== dates[0]; };
+  }
+  if ($('#gdel')) $('#gdel').onclick = guard(async () => {
+    if (!(await confirmBox(`Supprimer la grille du ${fmtDate(dates[0])} ? La grille du ${fmtDate(dates[1])} redeviendra celle en vigueur. Recalculez ensuite les mois ouverts.`, 'Supprimer', 'd'))) return;
+    await api('conv:grilleSuppr', { dateDebut: dates[0] }); toast('Grille supprimée.'); tabConvention();
+  });
   $('#convf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('conv:choisir', formData(ev.target)); toast('Convention enregistrée.'); tabConvention(); });
   document.querySelectorAll('[data-verif]').forEach((b) => { b.onclick = guard(async () => { await api('conv:verifier', b.dataset.verif, b.dataset.v === '1'); tabConvention(); }); });
   document.querySelectorAll('[data-hist]').forEach((b) => { b.onclick = () => {
     const v = d.regles.filter((r) => r.Type === b.dataset.hist);
     openModal({ title: `Historique — ${d.types[b.dataset.hist]}`, wide: true, body: `<div class="tw"><table><thead><tr><th>Du</th><th>Au</th><th>Règle</th><th>Source</th></tr></thead><tbody>
       ${v.map((r) => `<tr><td style="white-space:nowrap">${fmtDate(r.DateDebut)}</td><td style="white-space:nowrap">${r.DateFin ? fmtDate(r.DateFin) : 'en cours'}</td><td class="wrap">${esc(r.Resume)}</td><td class="wrap muted">${esc(r.Source || '')}</td></tr>`).join('')}</tbody></table></div>`,
-      buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
+      buttons: (ro ? [] : [{ label: 'Supprimer la version la plus récente', cls: 'd', onClick: async () => {
+        if (!(await confirmBox(`Supprimer la version du ${fmtDate(v[0].DateDebut)} ? La version précédente redeviendra celle en vigueur.`, 'Supprimer', 'd'))) return false;
+        await api('conv:regleSuppr', v[0].Id); toast('Version supprimée.'); tabConvention(); return true; } }]).concat([{ label: 'Fermer', cls: 'p', onClick: () => true }]) });
   }; });
   document.querySelectorAll('[data-regle]').forEach((b) => { b.onclick = () => {
     const type = b.dataset.regle; const r = d.regles.find((x) => x.Type === type && enCours(x)) || d.regles.find((x) => x.Type === type);
