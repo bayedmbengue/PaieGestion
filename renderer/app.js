@@ -386,8 +386,18 @@ async function openEmploye(id) {
   const [rubs, emp, cats] = await Promise.all([api('rub:list'), id ? api('emp:get', id) : null, api('cat:list')]);
   const e = emp || { Matricule: '', Nom: '', Prenom: '', Sexe: '', SituationFamiliale: 'C', NombreEnfants: 0, NombreParts: 1, EstCadre: false, ModePaiement: 'VIREMENT', TypeContrat: 'CDI', SalaireBase: '', DateEmbauche: today(), primes: [] };
   const ro = !can('write');
+  // Prime d'ancienneté calculée par la convention : pas de saisie, un aperçu du calcul à la place
+  const pa = e.primeAnciennete || null;
+  const ancAuto = !!pa || (!rubs.some((r) => r.Code === 'PRIME_ANC') && !(e.primes || []).some((p) => p.Code === 'PRIME_ANC'));
+  const blocAnc = !ancAuto ? '' : `<div class="banner" style="background:#DDF5EA;color:#07543F;margin:0 0 8px">
+    <b>Prime d'ancienneté : calculée automatiquement</b>${pa ? ` (${esc(pa.convention)})` : ''}, aucun montant à saisir.<br>
+    ${!pa ? "Elle sera calculée à chaque paie selon la catégorie du contrat et la date d'ancienneté (ou d'embauche)."
+      : pa.taux <= 0 ? `${pa.annees} an(s) d'ancienneté au ${fmtDate(today())} : pas encore de prime (elle commence après 2 ans).`
+      : !(pa.base > 0) ? `<span style="color:#9A3412">${pa.annees} ans d'ancienneté (${String(pa.taux).replace('.', ',')} %), mais ${pa.categorie ? `la catégorie « ${esc(pa.categorie)} » n'est pas dans la grille` : "aucune catégorie n'est indiquée"} : la prime ne sera pas calculée. Choisissez une catégorie de la grille ci-dessus.</span>`
+      : `${pa.annees} ans d'ancienneté au ${fmtDate(today())} → ${String(pa.taux).replace('.', ',')} % × ${fmt(pa.base)} (salaire de la grille, catégorie ${esc(pa.categorie)}) = <b>${fmt(pa.montant)} FCFA par mois</b>.`}
+  </div>`;
   let primes = (e.primes || []).map((p) => ({
-    Id: p.Id || null, RubriqueId: p.RubriqueId, Libelle: p.Libelle, Type: p.Type || 'GAIN', ModeCalcul: p.ModeCalcul || 'FIXE',
+    Id: p.Id || null, RubriqueId: p.RubriqueId, Code: p.Code || '', Libelle: p.Libelle, Type: p.Type || 'GAIN', ModeCalcul: p.ModeCalcul || 'FIXE',
     Montant: p.Montant != null ? Number(p.Montant) : null, Taux: p.Taux != null ? Number(p.Taux) : null,
     DateDebut: p.DateDebut || e.DateEmbauche || today(), DateFin: p.DateFin || '',
   }));
@@ -426,7 +436,7 @@ async function openEmploye(id) {
       </tbody></table>${e.contrats.length > 1 ? '<p style="margin:6px 0 0"><button type="button" class="s" id="rappel">Calculer le rappel de salaire du dernier avenant</button></p>' : ''}` : ''}
     <h4>Rubriques affectées (catalogue)</h4>
     <p class="muted" style="margin:0 0 8px;font-size:12px">Sélectionnez les rubriques du catalogue actives pour cet employé. L'historique et la gestion complète se trouvent dans « Rubriques de paie » (les prêts échelonnés s'y saisissent : montant + durée).</p>
-    <div id="primes"></div>
+    ${blocAnc}<div id="primes"></div>
     ${ro ? '' : `<div class="inline" style="margin-top:8px">
       ${sel('Rubrique du catalogue', 'pr_rub', rubs.filter((r) => !r.Echelonne).map((r) => [r.Id, `${r.Libelle} (${r.ModeCalcul === 'POURCENTAGE' ? '% base' : r.Type === 'RETENUE' ? 'retenue' : 'fixe'})`]), '')}
       ${inp('Montant (FCFA)', 'pr_mt', '', 'number', 'min="0.01" step="any"')}
@@ -438,7 +448,7 @@ async function openEmploye(id) {
   const drawPrimes = (root) => {
     $('#primes', root).innerHTML = primes.length
       ? `<table class="mini"><thead><tr><th>Rubrique</th><th class="n">Valeur</th><th>Période</th><th></th></tr></thead><tbody>${primes.map((p, i) => `<tr>
-          <td>${esc(p.Libelle)} ${p.Type === 'RETENUE' ? '<span class="badge warn">Retenue</span>' : ''}</td>
+          <td>${esc(p.Libelle)} ${p.Type === 'RETENUE' ? '<span class="badge warn">Retenue</span>' : ''}${ancAuto && p.Code === 'PRIME_ANC' ? ' <span class="badge warn">Ignorée : calcul automatique, à retirer</span>' : ''}</td>
           <td class="n">${p.ModeCalcul === 'POURCENTAGE' ? esc(String(p.Taux).replace('.', ',')) + ' %' : fmt(p.Montant) + ' FCFA'}</td>
           <td class="muted">${fmtDate(p.DateDebut)}${p.DateFin ? ' → ' + fmtDate(p.DateFin) : ' → en cours'}</td>
           <td class="n">${ro ? '' : `<button type="button" class="s d" data-rm="${i}">Retirer</button>`}</td></tr>`).join('')}</tbody></table>`
@@ -1059,15 +1069,16 @@ async function tabRubriquesAffectations() {
     <div class="tw"><table><thead><tr><th>Employé</th><th>Rubrique</th><th>Mode</th><th class="n">Valeur</th><th>Du</th><th>Au</th><th>Commentaire</th><th></th></tr></thead><tbody>
       ${rows.map((r) => {
         const closed = r.DateFin && r.DateFin < tday;
+        const ancAuto = r.RubriqueCode === 'PRIME_ANC' && !rubs.some((x) => x.Code === 'PRIME_ANC');
         const val = r.MontantPret > 0 ? `${fmt(r.MontantPret)} FCFA sur ${r.DureeMois} mois<br><span class="muted">${fmt(r.Montant)} FCFA / mois</span>` : (r.ModeCalcul === 'POURCENTAGE' ? `${esc(String(r.Taux).replace('.', ','))} %` : `${fmt(r.Montant)} FCFA`);
         return `<tr><td><b>${esc(r.Nom)}</b> ${esc(r.Prenom)} <span class="muted">${esc(r.Matricule)}</span></td>
-          <td>${esc(r.Rubrique)} <span class="muted">${esc(r.RubriqueCode)}</span>${r.Type === 'RETENUE' ? ' <span class="badge warn">Retenue</span>' : ''}</td>
+          <td>${esc(r.Rubrique)} <span class="muted">${esc(r.RubriqueCode)}</span>${r.Type === 'RETENUE' ? ' <span class="badge warn">Retenue</span>' : ''}${ancAuto && !closed ? ' <span class="badge warn">Ignorée : calcul automatique</span>' : ''}</td>
           <td>${esc(MODE_RUB[r.ModeCalcul] || r.ModeCalcul)}</td>
           <td class="n"><b>${val}</b></td>
           <td>${fmtDate(r.DateDebut)}</td>
           <td>${r.DateFin ? `${fmtDate(r.DateFin)}${closed ? ' <span class="badge">Clôturée</span>' : ''}` : '<span class="badge ok">En cours</span>'}</td>
           <td class="muted">${esc(r.Commentaire || '')}</td>
-          <td class="n">${write ? `<button class="s" data-eaf="${r.Id}">Modifier</button> ${!closed ? `<button class="s" data-caf="${r.Id}">Clôturer</button> ` : ''}<button class="s d" data-daf="${r.Id}">Supprimer</button>` : ''}</td></tr>`;
+          <td class="n">${write ? `${ancAuto ? '' : `<button class="s" data-eaf="${r.Id}">Modifier</button> `}${!closed ? `<button class="s" data-caf="${r.Id}">Clôturer</button> ` : ''}<button class="s d" data-daf="${r.Id}">Supprimer</button>` : ''}</td></tr>`;
       }).join('') || '<tr><td colspan="8" class="empty">Aucune affectation pour ces critères.</td></tr>'}</tbody></table></div>`;
 
   const openAff = (r) => {

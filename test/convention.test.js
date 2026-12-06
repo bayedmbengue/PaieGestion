@@ -142,3 +142,27 @@ test("paie : calcul automatique désactivé → la saisie manuelle est conservé
   await repo.calculerPeriode(db, 1, null);
   assert.equal(ligneAnc(db).g, 5000);
 });
+
+// ───────── Saisie : la prime d'ancienneté automatique ne se saisit plus
+const RUBS = [{ Id: 1, Code: 'PRIME_ANC', Libelle: "Prime d'ancienneté" }, { Id: 2, Code: 'PRIME_TRANS', Libelle: 'Transport' }];
+function dbSaisie(auto) {
+  return { async query(sql) {
+    if (/FROM paie\.Rubrique WHERE Actif = 1 AND Type IN/.test(sql)) return RUBS;
+    if (/SELECT ConventionCode, PrimeAncienneteAuto FROM paie\.Entreprise/.test(sql)) return [{ ConventionCode: 'SFD', PrimeAncienneteAuto: auto }];
+    if (/SELECT Code FROM paie\.Rubrique WHERE Id = @r AND Code = N'PRIME_ANC'/.test(sql)) return [{ Code: 'PRIME_ANC' }];
+    if (/FROM paie\.PeriodePaie/.test(sql)) return [{ Id: 1, Cloturee: false, Annee: 2026, Mois: 12 }];
+    if (/SELECT ModeCalcul, Libelle FROM paie\.Rubrique/.test(sql)) return [{ ModeCalcul: 'FIXE', Libelle: "Prime d'ancienneté" }];
+    if (/SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif FROM paie\.Rubrique/.test(sql)) return [{ Code: 'PRIME_ANC', Type: 'GAIN', ModeCalcul: 'FIXE', Actif: true, EstSysteme: false }];
+    return [{ Id: 1, n: 0, Cloturee: false }];
+  } };
+}
+
+test("saisie : la prime d'ancienneté disparaît de la liste quand la convention la calcule", async () => {
+  assert.deepEqual((await repo.listRubriquesSaisie(dbSaisie(true))).map((r) => r.Code), ['PRIME_TRANS']);
+  assert.deepEqual((await repo.listRubriquesSaisie(dbSaisie(false))).map((r) => r.Code), ['PRIME_ANC', 'PRIME_TRANS']);
+});
+
+test("saisie : affecter ou saisir une prime d'ancienneté est refusé en calcul automatique", async () => {
+  await assert.rejects(repo.saveEmployeRubrique(dbSaisie(true), { EmployeId: 7, RubriqueId: 1, Montant: 5000, DateDebut: '2026-12-01' }, null), /calculée automatiquement/);
+  await assert.rejects(repo.saveVariable(dbSaisie(true), { EmployeId: 7, PeriodeId: 1, RubriqueId: 1, Montant: 5000 }, null), /calculée automatiquement/);
+});

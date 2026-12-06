@@ -36,6 +36,37 @@ const listEmployes = (db) => db.query(`
                WHERE c.EmployeId = e.Id AND c.EstActif = 1 ORDER BY c.DateDebut DESC) k
   WHERE e.Actif = 1 ORDER BY e.Nom, e.Prenom`);
 
+// ───────── Prime d'ancienneté calculée par la convention : elle ne se saisit plus à la main
+const MSG_PRIME_AUTO = "La prime d'ancienneté est calculée automatiquement selon la convention collective (Paramètres > Convention collective) : elle ne se saisit pas. Vérifiez la catégorie et la date d'ancienneté de l'employé.";
+/** Vrai si l'entreprise a choisi une convention avec calcul automatique de la prime d'ancienneté. */
+async function primeAncAuto(q) {
+  try { const e = (await q('SELECT ConventionCode, PrimeAncienneteAuto FROM paie.Entreprise WHERE Id = 1'))[0]; return !!(e && e.ConventionCode && e.PrimeAncienneteAuto); } catch (err) { return false; }
+}
+/** Vrai si la rubrique `rid` est la prime d'ancienneté et que la convention la calcule. */
+async function estPrimeAncAuto(q, rid) {
+  try {
+    const r = (await q("SELECT Code FROM paie.Rubrique WHERE Id = @r AND Code = N'PRIME_ANC'", { r: Number(rid) }))[0];
+    return !!(r && r.Code === 'PRIME_ANC') && (await primeAncAuto(q));
+  } catch (err) { return false; }
+}
+/** Aperçu de la prime d'ancienneté du mois en cours pour la fiche employé (null si le calcul n'est pas automatique). */
+async function apercuPrimeAnc(db, e, categorie) {
+  try {
+    const q = (t, x) => db.query(t, x);
+    const auj = new Date().toISOString().slice(0, 10);
+    const c = await convention.enVigueur(q, auj);
+    if (!c.convention || !c.primeAncienneteAuto || !c.regles.ANCIENNETE) return null;
+    const depuis = e.DateAnciennete || e.DateEmbauche;
+    const annees = convention.anneesCompletes(depuis, auj);
+    const taux = convention.tauxAnciennete(c.regles.ANCIENNETE, annees);
+    const cat = String(categorie || '').toUpperCase();
+    const g = await convention.grille(q, c.convention.Id, auj);
+    let base = g.get(cat) || 0;
+    if (!base && cat) base = Number(((await db.query('SELECT SalaireMinimum FROM paie.Categorie WHERE Code = @c', { c: cat }))[0] || {}).SalaireMinimum) || 0;
+    return { convention: c.convention.Libelle, depuis, annees, taux, categorie: cat, base, montant: Math.round(base * taux / 100) };
+  } catch (err) { return null; }
+}
+
 async function getEmploye(db, id) {
   const e = (await db.query(`
     SELECT e.*, d.Libelle AS Departement, p.Libelle AS Poste
@@ -54,7 +85,8 @@ async function getEmploye(db, id) {
   const contrats = await db.query(`SELECT c.Id, c.TypeContrat, c.DateDebut, c.DateFin, c.SalaireBase, c.Categorie, c.Echelon, c.Motif, c.DateSaisie, u.NomComplet AS SaisiPar
     FROM paie.Contrat c LEFT JOIN paie.Utilisateur u ON u.Id = c.UtilisateurId
     WHERE c.EmployeId = @id AND c.EstActif = 1 ORDER BY c.DateDebut DESC, c.Id DESC`, { id });
-  return { ...e, TypeContrat: k.TypeContrat || 'CDI', SalaireBase: k.SalaireBase || 0, Categorie: k.Categorie || '', Echelon: k.Echelon || '', primes, contrats };
+  const primeAnciennete = await apercuPrimeAnc(db, e, k.Categorie);
+  return { ...e, TypeContrat: k.TypeContrat || 'CDI', SalaireBase: k.SalaireBase || 0, Categorie: k.Categorie || '', Echelon: k.Echelon || '', primes, contrats, primeAnciennete };
 }
 
 async function lookupId(run, table, libelle) {
@@ -165,6 +197,7 @@ async function saveEmploye(db, d, user) {
         for (const pr of d.primes) {
           const rid = Number(pr.RubriqueId);
           if (!rid) continue;
+          if (!pr.Id && (await estPrimeAncAuto(run, rid))) throw new Error(MSG_PRIME_AUTO);
           const rInfo = (await run('SELECT ModeCalcul FROM paie.Rubrique WHERE Id=@r AND Actif=1 AND EstSysteme=0', { r: rid }))[0];
           if (!rInfo) continue;
           const isPct = rInfo.ModeCalcul === 'POURCENTAGE';
@@ -199,8 +232,13 @@ async function deactivateEmploye(db, id, user) {
   await audit(db, user, 'DESACTIVATION', 'Employe', id, null);
 }
 
-const listRubriquesSaisie = (db) => db.query(
-  "SELECT Id, Code, Libelle, Type, ModeCalcul, Majoration, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne FROM paie.Rubrique WHERE Actif = 1 AND Type IN (N'GAIN', N'RETENUE') AND EstSysteme = 0 AND Code <> N'SALBASE' ORDER BY Ordre, Id");
+/** Rubriques saisissables ; la prime d'ancienneté est retirée quand la convention la calcule automatiquement. */
+async function listRubriquesSaisie(db) {
+  const rows = await db.query(
+    "SELECT Id, Code, Libelle, Type, ModeCalcul, Majoration, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne FROM paie.Rubrique WHERE Actif = 1 AND Type IN (N'GAIN', N'RETENUE') AND EstSysteme = 0 AND Code <> N'SALBASE' ORDER BY Ordre, Id");
+  if (!rows.some((r) => r.Code === 'PRIME_ANC') || !(await primeAncAuto((t, x) => db.query(t, x)))) return rows;
+  return rows.filter((r) => r.Code !== 'PRIME_ANC');
+}
 
 // ───────────────────────── Rubriques de paie ─────────────────────────
 const listRubriques = (db) => db.query(`
@@ -347,6 +385,7 @@ async function saveEmployeRubrique(db, d, user) {
   if (fin && fin < debut) throw new Error('La date de fin doit être postérieure ou égale à la date de début.');
 
   const rInfo = (await db.query('SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif FROM paie.Rubrique WHERE Id = @id', { id: rub }))[0];
+  if (rInfo && rInfo.Code === 'PRIME_ANC' && d.Actif !== false && (await primeAncAuto((t, x) => db.query(t, x)))) throw new Error(MSG_PRIME_AUTO);
   if (!rInfo || !rInfo.Actif || rInfo.EstSysteme || !['GAIN', 'RETENUE'].includes(rInfo.Type)) {
     throw new Error('Rubrique invalide, inactive ou système.');
   }
@@ -481,6 +520,7 @@ async function saveVariable(db, d, user) {
   await assertOuverte(db, d.PeriodeId);
   const rInfo = (await db.query('SELECT ModeCalcul, Libelle FROM paie.Rubrique WHERE Id=@r AND Actif=1', { r: Number(d.RubriqueId) }))[0];
   if (!rInfo) throw new Error('Rubrique introuvable ou inactive.');
+  if (await estPrimeAncAuto((t, x) => db.query(t, x), d.RubriqueId)) throw new Error(MSG_PRIME_AUTO);
   const enHeures = rInfo.ModeCalcul === 'HEURES';
   const quantite = enHeures ? num(d.Quantite) : null;
   if (enHeures && !(quantite > 0 && quantite <= 300)) throw new Error(`${rInfo.Libelle} : indiquez un nombre d'heures entre 0 et 300.`);
