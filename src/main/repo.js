@@ -1022,8 +1022,16 @@ async function listAudit(db, f) {
 }
 
 // ───────────────────────── Catégories et classes professionnelles ─────────────────────────
+/** Codes des catégories présentes dans la grille de la convention choisie (leur minimum se gère dans la grille). */
+async function codesEnGrille(db) {
+  try {
+    return new Set((await db.query(`SELECT DISTINCT g.CategorieCode AS c FROM paie.GrilleSalaire g JOIN paie.Convention v ON v.Id = g.ConventionId
+      JOIN paie.Entreprise e ON e.ConventionCode = v.Code AND e.Id = 1`)).map((r) => String(r.c).toUpperCase()));
+  } catch (err) { return new Set(); }
+}
 const listCategories = async (db) => ({
-  categories: await db.query('SELECT Id, Code, Libelle, SalaireMinimum, Actif FROM paie.Categorie ORDER BY Code'),
+  categories: await (async () => { const g = await codesEnGrille(db);
+    return (await db.query('SELECT Id, Code, Libelle, SalaireMinimum, Actif FROM paie.Categorie ORDER BY Code')).map((c) => ({ ...c, EnGrille: g.has(String(c.Code).toUpperCase()) })); })(),
   classes: await db.query('SELECT Id, Code, Libelle, Actif FROM paie.ClasseProfessionnelle ORDER BY Code'),
 });
 
@@ -1034,6 +1042,12 @@ async function saveCategorie(db, kind, d, user) {
   if (!libelle) throw new Error('Le libellé est obligatoire.');
   const min = kind === 'categorie' && d.SalaireMinimum !== '' && d.SalaireMinimum != null ? num(d.SalaireMinimum, NaN) : null;
   if (min !== null && (!Number.isFinite(min) || min < 0)) throw new Error('Le salaire minimum doit être un montant positif (ou vide).');
+  if (d.Id && kind === 'categorie') {
+    const cur = (await db.query('SELECT Code, SalaireMinimum FROM paie.Categorie WHERE Id=@id', { id: Number(d.Id) }))[0];
+    if (cur && (await codesEnGrille(db)).has(String(cur.Code).toUpperCase()) && Number(cur.SalaireMinimum || 0) !== Number(min || 0)) {
+      throw new Error(`Le salaire minimum de ${cur.Code} vient de la grille de la convention collective : il se modifie dans Paramètres > Convention collective > « Nouvelle grille », avec sa date d'effet. C'est ce montant de la grille qui sert au calcul de la prime d'ancienneté.`);
+    }
+  }
   if (d.Id) {
     if (kind === 'categorie') await db.query('UPDATE paie.Categorie SET Libelle=@l, SalaireMinimum=@m, Actif=@a WHERE Id=@id', { l: libelle, m: min, a: d.Actif ? 1 : 0, id: Number(d.Id) });
     else await db.query('UPDATE paie.ClasseProfessionnelle SET Libelle=@l, Actif=@a WHERE Id=@id', { l: libelle, a: d.Actif ? 1 : 0, id: Number(d.Id) });

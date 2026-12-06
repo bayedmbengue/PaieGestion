@@ -1229,7 +1229,7 @@ async function tabConvention() {
     const cur = new Map(grilleCourante.map((g) => [g.CategorieCode, g]));
     const codes = [...new Set(d.grilles.map((g) => g.CategorieCode))].sort();
     openModal({ title: 'Nouvelle grille des salaires', wide: true,
-      body: `<p class="muted">Saisissez les nouveaux salaires minimums. La grille actuelle reste appliquée aux mois antérieurs à la date d'effet.</p>
+      body: `<p class="muted">Saisissez les nouveaux salaires minimums. La grille actuelle reste appliquée aux mois antérieurs à la date d'effet : pour qu'une paie utilise la nouvelle grille, la date d'effet doit être au plus tard le dernier jour de ce mois (ex. 01/11/2026 pour la paie de novembre 2026), puis recalculez la paie.</p>
         <form id="gnf"><div class="grid two">${inp("Date d'effet *", 'dateDebut', '', 'date', 'required')}${inp('Source (accord, avenant)', 'source', '')}</div>
         <div class="tw" style="max-height:50vh"><table><thead><tr><th>Catégorie</th><th class="n">Actuel</th><th class="n">Nouveau montant</th></tr></thead><tbody>
         ${codes.map((c) => `<tr><td>${esc(c)} <span class="muted">${esc((cur.get(c) || {}).Libelle || '')}</span></td><td class="n">${cur.get(c) ? fmt2(cur.get(c).Montant) : ''}</td>
@@ -1368,14 +1368,16 @@ async function tabCategories(kind) {
     : "Les classes professionnelles (ou échelons) s'ajoutent à la catégorie dans la fiche de l'employé et sur le bulletin. Créez celles de votre entreprise."}</div>
     <div class="bar"><h2>${isCat ? 'Catégories professionnelles' : 'Classes professionnelles'}</h2><span class="sp"></span>${can('admin') ? '<button class="p" id="addc">+ Ajouter</button>' : ''}</div>
     <div class="tw"><table><thead><tr><th>Code</th><th>Libellé</th>${isCat ? '<th class="n">Salaire minimum</th>' : ''}<th>Actif</th><th></th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td>${esc(r.Code)}</td><td>${esc(r.Libelle)}</td>${isCat ? `<td class="n">${r.SalaireMinimum != null ? fmt(r.SalaireMinimum) : ''}</td>` : ''}<td>${yes(r.Actif)}</td>
+    ${rows.map((r) => `<tr><td>${esc(r.Code)}</td><td>${esc(r.Libelle)}</td>${isCat ? `<td class="n">${r.SalaireMinimum != null ? fmt(r.SalaireMinimum) : ''}${r.EnGrille ? ' <span class="badge" title="Montant de la grille de la convention collective">grille</span>' : ''}</td>` : ''}<td>${yes(r.Actif)}</td>
       <td class="n">${can('admin') ? `<button class="s" data-ec="${r.Id}">Modifier</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">Aucune ligne.</td></tr>`}</tbody></table></div>`;
   const edit = (r) => {
     const v = r || { Actif: true };
     openModal({ title: r ? `${isCat ? 'Catégorie' : 'Classe'} ${v.Code}` : `Nouvelle ${isCat ? 'catégorie' : 'classe'}`, body: `<form id="cf"><div class="grid two">
       ${r ? `<label class="f"><span>Code</span><input value="${esc(v.Code)}" disabled></label>` : inp('Code *', 'Code', '', 'text', 'required maxlength="20" style="text-transform:uppercase"')}
       ${inp('Libellé *', 'Libelle', v.Libelle || '', 'text', 'required maxlength="100"')}
-      ${isCat ? inp('Salaire minimum (FCFA, facultatif)', 'SalaireMinimum', v.SalaireMinimum != null ? v.SalaireMinimum : '', 'number', 'min="0" step="1"') : ''}
+      ${isCat ? (v.EnGrille ? `<input type="hidden" name="SalaireMinimum" value="${v.SalaireMinimum != null ? esc(v.SalaireMinimum) : ''}"><label class="f"><span>Salaire minimum (FCFA)</span><input value="${fmt(v.SalaireMinimum)}" disabled></label>
+        <p class="muted span2" style="margin:0">Ce montant vient de la <b>grille de la convention collective</b> et sert au calcul de la prime d'ancienneté. Pour le changer : Paramètres &gt; Convention collective &gt; « Nouvelle grille », avec sa date d'effet.</p>`
+        : inp('Salaire minimum (FCFA, facultatif)', 'SalaireMinimum', v.SalaireMinimum != null ? v.SalaireMinimum : '', 'number', 'min="0" step="1"')) : ''}
       ${r ? chk('Actif', 'Actif', v.Actif) : ''}</div></form>`,
     buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => { const f = $('#cf'); if (!f.reportValidity()) return false; const d = formData(f); d.Id = r ? r.Id : null; await api('cat:save', k, d); toast('Enregistré.'); pageParams(); return true; } }] });
   };

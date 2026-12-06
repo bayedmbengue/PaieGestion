@@ -166,3 +166,14 @@ test("saisie : affecter ou saisir une prime d'ancienneté est refusé en calcul 
   await assert.rejects(repo.saveEmployeRubrique(dbSaisie(true), { EmployeId: 7, RubriqueId: 1, Montant: 5000, DateDebut: '2026-12-01' }, null), /calculée automatiquement/);
   await assert.rejects(repo.saveVariable(dbSaisie(true), { EmployeId: 7, PeriodeId: 1, RubriqueId: 1, Montant: 5000 }, null), /calculée automatiquement/);
 });
+
+test("catégories : le minimum d'une catégorie de la grille ne se modifie pas dans l'onglet Catégories", async () => {
+  const db = { async query(sql) {
+    if (/SELECT Code, SalaireMinimum FROM paie\.Categorie WHERE Id/.test(sql)) return [{ Code: 'SFD-VII.1', SalaireMinimum: 159387.9 }];
+    if (/SELECT DISTINCT g\.CategorieCode/.test(sql)) return [{ c: 'SFD-VII.1' }];
+    if (/UPDATE paie\.Categorie/.test(sql)) return [];
+    return [];
+  } };
+  await assert.rejects(repo.saveCategorie(db, 'categorie', { Id: 3, Libelle: 'Cadres', SalaireMinimum: 128500, Actif: true }, null), /grille de la convention/);
+  await repo.saveCategorie(db, 'categorie', { Id: 3, Libelle: 'Cadres dirigeants', SalaireMinimum: 159387.9, Actif: true }, null);   // libellé seul : accepté
+});
