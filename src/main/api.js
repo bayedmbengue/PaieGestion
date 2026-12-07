@@ -130,7 +130,7 @@ function registerApi(handle, E) {
   handle('cumul:import', 'paie', (d) => repo.importCumuls(db, d, E.user()));
   handle('var:delete', 'paie', (id, periodeId) => repo.deleteVariable(db, Number(id), Number(periodeId), E.user()));
 
-  handle('paie:calculer', 'paie', (periodeId) => repo.calculerPeriode(db, Number(periodeId), E.user()));
+  handle('paie:calculer', 'paie', (periodeId, employeIds) => repo.calculerPeriode(db, Number(periodeId), E.user(), Array.isArray(employeIds) ? employeIds : null));
   handle('paie:journal', 'read', (periodeId) => repo.journal(db, Number(periodeId)));
   handle('paie:detail', 'read', async (periodeId, bulletinId) => {
     const d = await repo.getBulletins(db, Number(periodeId), Number(bulletinId));

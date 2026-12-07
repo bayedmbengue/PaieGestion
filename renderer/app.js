@@ -694,7 +694,7 @@ async function pagePaie() {
   $('#page').innerHTML = `<div class="bar"><h2>Paie mensuelle</h2>
     <select id="mois">${MOIS.map((m, i) => `<option value="${i + 1}" ${i + 1 === state.mois ? 'selected' : ''}>${m}</option>`).join('')}</select>
     <input id="annee" type="number" value="${state.annee}" min="2000" max="2100"><span id="statut"></span><span class="sp"></span>
-    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
+    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
     <button id="acomptes">Acomptes</button>${can('export') ? '<button id="pdf">Bulletins PDF</button><button id="csv">Journal CSV</button>' : ''}</div>
     <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th class="n">Brut</th><th class="n">Cotis. sal.</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Autres ret.</th><th class="n">Net à payer</th><th class="n">Charges pat.</th><th class="n">Coût employeur</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
   void yearOpts;
@@ -702,17 +702,9 @@ async function pagePaie() {
   $('#annee').onchange = () => { state.annee = Number($('#annee').value) || state.annee; guard(loadPaie)(); };
   if ($('#calc')) $('#calc').onclick = guard(async () => {
     const btn = $('#calc'); btn.disabled = true; btn.textContent = 'Calcul…';
-    try {
-      const per = await api('per:open', state.annee, state.mois);
-      const r = await api('paie:calculer', per.Id);
-      toast(`${r.count} bulletin(s) calculé(s).`);
-      if (r.avertissements && r.avertissements.length) openModal({ title: 'Points à vérifier après le calcul', wide: true,
-        body: `<ul class="plain">${r.avertissements.map((a) => `<li>${esc(a)}</li>`).join('')}</ul><p class="muted">Complétez la catégorie dans le contrat de l'employé ou la grille de la convention (Paramètres &gt; Convention collective), puis relancez le calcul.</p>`,
-        buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
-      if (r.nonVerifies > 0) toast(`Attention : ${r.nonVerifies} paramètre(s) légal(aux) non vérifié(s). Contrôlez-les dans Paramètres avant d'utiliser ces bulletins.`, 'warn');
-    } finally { btn.disabled = false; btn.textContent = 'Calculer la paie'; }
-    await loadPaie();
+    try { await lancerCalcul(null); } finally { btn.disabled = false; btn.textContent = 'Calculer la paie'; }
   });
+  if ($('#calcsel')) $('#calcsel').onclick = guard(openCalculChoix);
   if ($('#close')) $('#close').onclick = guard(async () => {
     if (!state.periode) return toast("Rien à clôturer : calculez d'abord la paie.", 'warn');
     if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.`, 'Clôturer', 'd'))) return;
@@ -749,6 +741,42 @@ async function pagePaie() {
   await loadPaie();
 }
 
+/** Lance le calcul (tous les employés si `ids` est vide) et affiche le résultat. */
+async function lancerCalcul(ids) {
+  const per = await api('per:open', state.annee, state.mois);
+  const r = await api('paie:calculer', per.Id, ids && ids.length ? ids : null);
+  toast(ids && ids.length ? `${r.count} bulletin(s) recalculé(s) ; les autres bulletins n'ont pas changé.` : `${r.count} bulletin(s) calculé(s).`);
+  if (r.avertissements && r.avertissements.length) openModal({ title: 'Points à vérifier après le calcul', wide: true,
+    body: `<ul class="plain">${r.avertissements.map((a) => `<li>${esc(a)}</li>`).join('')}</ul><p class="muted">Les autres bulletins sont calculés. Corrigez la fiche de l'employé concerné (catégorie du contrat) ou la grille, puis recalculez <b>seulement cet employé</b> : bouton « Recalculer » sur sa ligne, ou « Calculer pour… ».</p>`,
+    buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
+  if (r.nonVerifies > 0) toast(`Attention : ${r.nonVerifies} paramètre(s) légal(aux) non vérifié(s). Contrôlez-les dans Paramètres avant d'utiliser ces bulletins.`, 'warn');
+  await loadPaie();
+}
+
+/** Choix des employés à (re)calculer. */
+async function openCalculChoix() {
+  const emps = await api('emp:list');
+  const faits = new Set(state.periode ? (await api('paie:journal', state.periode.Id)).map((b) => b.EmployeId) : []);
+  openModal({ title: `Calculer ${MOIS[state.mois - 1]} ${state.annee} pour certains employés`, wide: true,
+    body: `<p class="muted" style="margin-top:0">Seuls les employés cochés sont calculés ; les bulletins des autres ne changent pas.</p>
+      <div class="inline" style="margin-bottom:8px"><input id="cs_q" placeholder="Rechercher (nom, matricule)…" style="flex:1">
+        <button type="button" class="s" id="cs_none">Tout décocher</button></div>
+      <div class="tw" style="max-height:50vh"><table><thead><tr><th style="width:34px"></th><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Bulletin du mois</th></tr></thead><tbody>
+      ${emps.map((e) => `<tr data-q="${esc(`${e.Matricule} ${e.Nom} ${e.Prenom}`.toLowerCase())}"><td><input type="checkbox" class="cs" value="${e.Id}"></td>
+        <td>${esc(e.Matricule)}</td><td><b>${esc(e.Nom)}</b></td><td>${esc(e.Prenom)}</td><td>${faits.has(e.Id) ? '<span class="badge ok">Calculé</span>' : '<span class="badge">Pas encore</span>'}</td></tr>`).join('')}
+      </tbody></table></div><p class="muted" id="cs_n" style="margin:8px 0 0">0 employé choisi.</p>`,
+    buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Calculer les employés choisis', cls: 'p', onClick: async () => {
+      const ids = [...document.querySelectorAll('.cs:checked')].map((c) => Number(c.value));
+      if (!ids.length) { toast('Cochez au moins un employé.', 'warn'); return false; }
+      await lancerCalcul(ids); return true; } }],
+    onOpen: (root) => {
+      const compte = () => { $('#cs_n', root).textContent = `${root.querySelectorAll('.cs:checked').length} employé(s) choisi(s).`; };
+      root.querySelectorAll('.cs').forEach((c) => { c.onchange = compte; });
+      $('#cs_q', root).oninput = (ev) => { const q = ev.target.value.trim().toLowerCase(); root.querySelectorAll('tr[data-q]').forEach((tr) => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; }); };
+      $('#cs_none', root).onclick = () => { root.querySelectorAll('.cs').forEach((c) => { c.checked = false; }); compte(); };
+    } });
+}
+
 async function loadPaie() {
   state.periode = await api('per:get', state.annee, state.mois);
   state.travail = await api('per:ouverte');
@@ -767,7 +795,7 @@ async function loadPaie() {
   else badge = `<span class="badge">En attente — clôturez d'abord ${esc(state.travail ? nom(state.travail) : '')}</span>`;
   $('#statut').innerHTML = badge;
   const show = (id, v) => { const b = $(id); if (b) { b.hidden = !v; b.style.display = v ? '' : 'none'; } };
-  show('#calc', estTravail); show('#close', estTravail); show('#cumuls', estTravail);
+  show('#calc', estTravail); show('#calcsel', estTravail); show('#close', estTravail); show('#cumuls', estTravail);
   show('#ouvrir', !state.periode && !state.travail);
   show('#aller', !!state.travail && !estTravail);
   show('#rouvrir', !!(state.periode && state.periode.Cloturee && !state.travail && can('admin')));
@@ -776,10 +804,11 @@ async function loadPaie() {
     ? rows.map((r) => `<tr><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td><td class="n">${fmt(r.Brut)}</td><td class="n">${fmt(r.TotalCotisSalariales)}</td>
         <td class="n">${fmt(r.ImpotRevenu)}</td><td class="n">${fmt(r.TRIMF)}</td><td class="n">${fmt(r.AutresRetenues)}</td><td class="n"><b>${fmt(r.Net)}</b></td>
         <td class="n">${fmt(r.TotalCotisPatronales)}</td><td class="n">${fmt(r.CoutEmployeur)}</td>
-        <td class="n"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}</td></tr>`).join('')
+        <td class="n"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}${estTravail && can('paie') ? ` <button class="s" data-recalc="${r.EmployeId}" title="Recalculer seulement ce bulletin">Recalculer</button>` : ''}</td></tr>`).join('')
       + `<tr class="tot"><td colspan="3">Total (${rows.length})</td><td class="n">${fmt(sum('Brut'))}</td><td class="n">${fmt(sum('TotalCotisSalariales'))}</td><td class="n">${fmt(sum('ImpotRevenu'))}</td><td class="n">${fmt(sum('TRIMF'))}</td><td class="n">${fmt(sum('AutresRetenues'))}</td><td class="n">${fmt(sum('Net'))}</td><td class="n">${fmt(sum('TotalCotisPatronales'))}</td><td class="n">${fmt(sum('CoutEmployeur'))}</td><td></td></tr>`
     : `<tr><td colspan="12" class="empty">Aucun bulletin pour ${MOIS[state.mois - 1]} ${state.annee}.${can('paie') ? ' Cliquez sur « Calculer la paie ».' : ''}</td></tr>`;
   document.querySelectorAll('[data-det]').forEach((b) => { b.onclick = guard(() => openDetail(Number(b.dataset.det))); });
+  document.querySelectorAll('[data-recalc]').forEach((b) => { b.onclick = guard(async () => { b.disabled = true; b.textContent = 'Calcul…'; try { await lancerCalcul([Number(b.dataset.recalc)]); } finally { b.disabled = false; } }); });
   document.querySelectorAll('[data-pdf]').forEach((b) => { b.onclick = guard(async () => { const r = await api('paie:pdf', state.periode.Id, Number(b.dataset.pdf)); if (r.saved) toast('PDF enregistré.'); }); });
 }
 

@@ -213,3 +213,12 @@ test("paie : base « salaire de base » → prime calculée sur le salaire du co
   assert.equal(ligneAnc(db2).g, 2570);          // 128 500 × 2 %
   assert.deepEqual(r.avertissements, []);
 });
+
+test('paie : calcul pour des employés choisis seulement', async () => {
+  const db = fake();
+  const r = await repo.calculerPeriode(db, 1, null, [7]);
+  assert.equal(r.count, 1);
+  const db2 = fake();
+  await assert.rejects(repo.calculerPeriode(db2, 1, null, [99]), /Aucun des employés choisis/);
+  assert.equal(db2.inserted.bulletins.length, 0);
+});

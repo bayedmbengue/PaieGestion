@@ -656,7 +656,12 @@ async function unverifiedCount(db) {
   return r[0].n;
 }
 
-async function calculerPeriode(db, periodeId, user) {
+/**
+ * Calcule les bulletins d'une période. `employeIds` (facultatif) : ne recalcule que ces employés ;
+ * les bulletins des autres restent tels quels (l'IR en cumul ne dépend que des mois précédents du même employé).
+ */
+async function calculerPeriode(db, periodeId, user, employeIds) {
+  const choix = Array.isArray(employeIds) && employeIds.length ? new Set(employeIds.map(Number)) : null;
   const nonVerifies = await unverifiedCount(db);
   const avertissements = [];
   const count = await db.tx(async (run) => {
@@ -680,13 +685,17 @@ async function calculerPeriode(db, periodeId, user) {
       minimumsCat = new Map((await run('SELECT Code, SalaireMinimum FROM paie.Categorie WHERE SalaireMinimum > 0')).map((c) => [String(c.Code).toUpperCase(), Number(c.SalaireMinimum)]));
     }
 
-    const employes = await run(`
+    let employes = await run(`
       SELECT e.Id, e.Matricule, e.Nom, e.Prenom, e.EstCadre, e.NombreParts, e.SituationFamiliale, e.ConjointTravaille, e.DateSortie,
              e.DateEmbauche, e.DateAnciennete, k.SalaireBase, k.HeuresMensuelles, k.Categorie
       FROM paie.Employe e
       CROSS APPLY (SELECT TOP 1 SalaireBase, HeuresMensuelles, Categorie FROM paie.Contrat c WHERE c.EmployeId = e.Id AND c.EstActif = 1
                    AND c.DateDebut <= @fin AND (c.DateFin IS NULL OR c.DateFin >= @debut) ORDER BY c.DateDebut DESC) k
       WHERE e.Actif = 1 AND e.DateEmbauche <= @fin AND (e.DateSortie IS NULL OR e.DateSortie >= @debut)`, { debut, fin });
+    if (choix) {
+      employes = employes.filter((e) => choix.has(Number(e.Id)));
+      if (!employes.length) throw new Error("Aucun des employés choisis n'est à payer ce mois-ci (inactif, sans contrat en cours, ou entré/sorti hors du mois).");
+    }
 
     // Cumuls de l'année (bulletins des mois précédents) : base de la retenue d'IR et de TRIMF en cumul annuel
     const cumuls = new Map((await run(`
@@ -820,7 +829,7 @@ async function calculerPeriode(db, periodeId, user) {
     }
     return employes.length;
   });
-  await audit(db, user, 'CALCUL', 'PeriodePaie', periodeId, `${count} bulletins`);
+  await audit(db, user, 'CALCUL', 'PeriodePaie', periodeId, choix ? `${count} bulletin(s) recalculé(s) (employés choisis)` : `${count} bulletins`);
   return { count, nonVerifies, avertissements };
 }
 
