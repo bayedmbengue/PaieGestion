@@ -132,3 +132,13 @@ Paramètres > 13ème mois : activer, choisir le mois de versement (décembre par
 - option **au prorata** du temps de présence dans l'année (au jour près) pour les agents embauchés en cours d'année.
 
 Forfait propre à un agent : lui affecter la rubrique « 13ème mois » avec le montant (fiche, Rubriques de paie ou Variables du mois). Hors du mois de versement, la rubrique n'est jamais payée. Le montant entre dans le brut imposable du mois : l'IR de décembre (régularisation annuelle) et les cotisations en tiennent compte.
+
+## 14. Version 1.4.0 : imports et maquettes
+
+Trois imports (fichier Excel .xlsx ou CSV « ; »), chacun avec sa maquette téléchargeable et une analyse avant enregistrement :
+
+| Import | Où | Colonnes obligatoires |
+|---|---|---|
+| Employés | Employés > Importer | Matricule, Nom, Prénom, Date d'embauche, Salaire de base |
+| Variables du mois (période ouverte) | Paie mensuelle > Variables > Importer | Matricule ; Rubrique + Heures ou Montant, ou Jours travaillés ; Période (MM/AAAA) facultative |
+| Rubriques affectées sur une période | Rubriques de paie > Affectations > Importer | Matricule, Rubrique, Date de début (+ Montant mensuel, Taux %, ou Montant du prêt et Durée) |

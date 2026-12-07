@@ -268,13 +268,14 @@ function registerApi(handle, E) {
   handle('simu:netBrut', 'read', (d) => complements.brutDepuisNet(db, d || {}));
 
   // ── Importation Excel / CSV
-  handle('import:modele', 'read', (type) => {
+  handle('import:modele', 'read', async (type) => {
     const t = importation.TYPES[type];
     if (!t) throw new Error("Type d'import inconnu.");
-    return E.saveFile(`Modele_import_${type}.csv`, [{ name: 'CSV', extensions: ['csv'] }], t.modele());
+    return E.saveFile(`Maquette_import_${type}.csv`, [{ name: 'CSV', extensions: ['csv'] }], await t.modele(db));
   });
-  handle('import:analyser', 'write', (type, nom, base64) => { if (type === 'variables') E.need('paie'); return importation.analyser(db, type, nom, base64); });
-  handle('import:executer', 'write', (type, nom, base64) => { if (type === 'variables') E.need('paie'); return importation.importer(db, type, nom, base64, E.user()); });
+  handle('import:colonnes', 'read', (type) => importation.colonnes(type));
+  handle('import:analyser', 'write', (type, nom, base64) => { if (type !== 'employes') E.need('paie'); return importation.analyser(db, type, nom, base64); });
+  handle('import:executer', 'write', (type, nom, base64) => { if (type !== 'employes') E.need('paie'); return importation.importer(db, type, nom, base64, E.user()); });
 
   handle('users:list', 'admin', () => repo.listUsers(db));
   handle('users:create', 'admin', (d) => repo.createUser(db, d, E.user()));

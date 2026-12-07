@@ -15,6 +15,7 @@ const COLS_EMPLOYES = [
   ['Sexe', 'Sexe (M/F)', ['sexe'], false], ['DateNaissance', 'Date de naissance', ['naissance'], false],
   ['NumeroCNI', 'N° CNI', ['cni', 'numerocni'], false], ['Telephone', 'Téléphone', ['tel'], false], ['Adresse', 'Adresse', [], false],
   ['DateEmbauche', "Date d'embauche", ['embauche', 'dateembauche'], true],
+  ['DateAnciennete', "Date d'ancienneté", ['anciennete', 'dateanciennete'], false],
   ['TypeContrat', 'Type de contrat', ['contrat', 'typecontrat'], false], ['SalaireBase', 'Salaire de base', ['salaire', 'salairebase'], true],
   ['Categorie', 'Catégorie', ['categorie'], false], ['Echelon', 'Classe', ['classe', 'classeprofessionnelle', 'echelon'], false],
   ['EstCadre', 'Cadre (oui/non)', ['cadre', 'estcadre'], false],
@@ -49,7 +50,7 @@ function ligneEmploye(l, refs) {
   const texte = (v) => (v == null ? '' : String(v).trim());
   for (const def of COLS_EMPLOYES) {
     const [k] = def;
-    if (['DateNaissance', 'DateEmbauche'].includes(k)) d[k] = lire(def, T.enDate);
+    if (['DateNaissance', 'DateEmbauche', 'DateAnciennete'].includes(k)) d[k] = lire(def, T.enDate);
     else if (['SalaireBase', 'NombreEnfants', 'NombreParts'].includes(k)) d[k] = lire(def, T.enNombre);
     else if (['EstCadre', 'ConjointTravaille'].includes(k)) d[k] = lire(def, T.enBool);
     else d[k] = texte(valeur(l, def));
@@ -63,6 +64,7 @@ function ligneEmploye(l, refs) {
   if (!d.ModePaiement) { erreurs.push('Mode de paiement : virement, espèces, chèque ou mobile'); d.ModePaiement = 'VIREMENT'; }
   d.TypeContrat = d.TypeContrat ? d.TypeContrat.toUpperCase() : 'CDI';
   if (!CONTRATS.includes(d.TypeContrat)) erreurs.push(`Type de contrat : ${CONTRATS.join(', ')}`);
+  if (d.DateAnciennete && d.DateEmbauche && d.DateAnciennete > d.DateEmbauche) erreurs.push("Date d'ancienneté : ne peut pas être après la date d'embauche");
   if (d.SalaireBase != null && !(d.SalaireBase > 0)) erreurs.push('Salaire de base : doit être supérieur à 0');
   d.NombreEnfants = d.NombreEnfants == null ? 0 : Math.trunc(d.NombreEnfants);
   if (d.NombreParts == null) d.NombreParts = calcParts({ situation: d.SituationFamiliale, enfants: d.NombreEnfants, conjointTravaille: d.ConjointTravaille });
@@ -95,7 +97,22 @@ const COLS_VARIABLES = [
   ['Matricule', 'Matricule', [], true], ['Rubrique', 'Rubrique (code ou libellé)', ['rubrique', 'code', 'element'], false],
   ['Heures', 'Heures', ['nombredheures', 'nbheures', 'quantite'], false], ['Montant', 'Montant', ['montantfcfa'], false],
   ['Jours', 'Jours travaillés', ['jours', 'jourstravailles'], false], ['Commentaire', 'Commentaire', ['observation', 'motif'], false],
+  ['Periode', 'Période (MM/AAAA)', ['periode', 'mois', 'moisdepaie'], false],
 ];
+
+/** « 12/2026 », « 12-2026 », « 2026-12 », date complète → { a, m } ; null si vide. */
+function enPeriode(v) {
+  if (v == null || String(v).trim() === '') return null;
+  const t = String(v).trim();
+  let m = /^(\d{1,2})\s*[/.-]\s*(\d{4})$/.exec(t);
+  if (m) return { a: Number(m[2]), m: Number(m[1]) };
+  m = /^(\d{4})\s*[/.-]\s*(\d{1,2})$/.exec(t);
+  if (m) return { a: Number(m[1]), m: Number(m[2]) };
+  let d = null;
+  try { d = T.enDate(v); } catch (e) { d = null; }
+  if (d) return { a: Number(d.slice(0, 4)), m: Number(d.slice(5, 7)) };
+  throw new Error(`période illisible « ${t} » (attendu MM/AAAA, ex. 12/2026)`);
+}
 
 async function analyserVariables(db, lu) {
   const manque = colonnesManquantes(lu.colonnes, COLS_VARIABLES);
@@ -113,6 +130,12 @@ async function analyserVariables(db, lu) {
     if (!v.Matricule) erreurs.push('Matricule manquant'); else if (!e) erreurs.push(`Matricule inconnu ou employé inactif « ${v.Matricule} »`);
     const num = (k) => { try { return T.enNombre(v[k]); } catch (err) { erreurs.push(`${k} : ${err.message}`); return null; } };
     const heures = num('Heures'); const montant = num('Montant'); const jours = num('Jours');
+    try {
+      const pe = enPeriode(v.Periode);
+      if (pe && (pe.a !== periode.Annee || pe.m !== periode.Mois)) {
+        erreurs.push(`Période ${String(pe.m).padStart(2, '0')}/${pe.a} : seule la période ouverte (${String(periode.Mois).padStart(2, '0')}/${periode.Annee}) peut recevoir des variables`);
+      }
+    } catch (err) { erreurs.push(`Période : ${err.message}`); }
     const out = { ligne: l._ligne, erreurs, donnees: { EmployeId: e ? e.Id : null, PeriodeId: periode.Id, Commentaire: v.Commentaire ? String(v.Commentaire).slice(0, 200) : null } };
     const nom = e ? `${e.Matricule} — ${e.Nom} ${e.Prenom}` : String(v.Matricule || '?');
     if (v.Rubrique) {
@@ -142,28 +165,105 @@ async function analyserVariables(db, lu) {
   return { periode, lignes };
 }
 
+// ───────────────────────── Rubriques affectées sur une période ─────────────────────────
+const COLS_AFFECTATIONS = [
+  ['Matricule', 'Matricule', [], true], ['Rubrique', 'Rubrique (code ou libellé)', ['rubrique', 'code', 'element'], true],
+  ['Montant', 'Montant mensuel', ['montant', 'montantmensuel', 'montantfcfa'], false], ['Taux', 'Taux (%)', ['taux', 'pourcentage'], false],
+  ['DateDebut', 'Date de début', ['debut', 'datedebut', 'du'], true], ['DateFin', 'Date de fin', ['fin', 'datefin', 'au'], false],
+  ['MontantPret', 'Montant du prêt', ['pret', 'montantpret'], false], ['DureeMois', 'Durée (mois)', ['duree', 'dureemois', 'nombredemois'], false],
+];
+
+async function analyserAffectations(db, lu) {
+  const manque = colonnesManquantes(lu.colonnes, COLS_AFFECTATIONS);
+  if (manque.length) throw new Error(`Colonnes obligatoires absentes : ${manque.join(', ')}. Téléchargez la maquette pour voir les en-têtes attendus.`);
+  const emps = new Map((await repo.listEmployes(db)).map((e) => [String(e.Matricule).toUpperCase(), e]));
+  const rubs = await repo.listRubriquesSaisie(db);
+  const parCode = new Map(rubs.map((r) => [String(r.Code).toUpperCase(), r]));
+  const parLib = new Map(rubs.map((r) => [T.cle(r.Libelle), r]));
+  const vus = new Set();
+  const lignes = lu.lignes.map((l) => {
+    const erreurs = [];
+    const v = Object.fromEntries(COLS_AFFECTATIONS.map((def) => [def[0], valeur(l, def)]));
+    const e = emps.get(String(v.Matricule || '').trim().toUpperCase());
+    if (!v.Matricule) erreurs.push('Matricule manquant'); else if (!e) erreurs.push(`Matricule inconnu ou employé inactif « ${v.Matricule} »`);
+    const conv = (k, f) => { try { return f(v[k]); } catch (err) { erreurs.push(`${k} : ${err.message}`); return null; } };
+    const montant = conv('Montant', T.enNombre); const taux = conv('Taux', T.enNombre);
+    const debut = conv('DateDebut', T.enDate); const fin = conv('DateFin', T.enDate);
+    const pret = conv('MontantPret', T.enNombre); const duree = conv('DureeMois', T.enNombre);
+    const r = v.Rubrique ? parCode.get(String(v.Rubrique).trim().toUpperCase()) || parLib.get(T.cle(v.Rubrique)) : null;
+    if (!v.Rubrique) erreurs.push('Rubrique manquante');
+    else if (!r) erreurs.push(`Rubrique inconnue ou non saisissable « ${v.Rubrique} » (code ou libellé du catalogue des rubriques)`);
+    if (!debut) erreurs.push('Date de début manquante');
+    if (debut && fin && fin < debut) erreurs.push('Date de fin antérieure à la date de début');
+    let detail = '';
+    if (r) {
+      if (r.Echelonne && r.Type === 'RETENUE') {
+        if (!(pret > 0) || !(duree >= 1)) erreurs.push(`${r.Libelle} : indiquez le montant du prêt et la durée en mois`);
+        detail = `prêt ${pret || 0} FCFA sur ${duree || 0} mois`;
+      } else if (r.ModeCalcul === 'POURCENTAGE') {
+        if (!(taux > 0 && taux <= 100)) erreurs.push(`${r.Libelle} : indiquez un taux entre 0 et 100 (colonne « Taux (%) »)`);
+        detail = `${String(taux || 0).replace('.', ',')} %`;
+      } else if (r.ModeCalcul === 'HEURES') {
+        erreurs.push(`${r.Libelle} : rubrique en heures, à importer dans les variables du mois`);
+      } else {
+        if (!(montant > 0)) erreurs.push(`${r.Libelle} : indiquez un montant mensuel supérieur à 0`);
+        detail = `${montant || 0} FCFA/mois`;
+      }
+      const cle = `${e ? e.Id : v.Matricule}|${r.Id}|${debut}`;
+      if (vus.has(cle)) erreurs.push('Ligne en double dans le fichier (même agent, rubrique et date de début)');
+      vus.add(cle);
+    }
+    const nom = e ? `${e.Matricule} — ${e.Nom} ${e.Prenom}` : String(v.Matricule || '?');
+    const per = debut ? `du ${debut.split('-').reverse().join('/')}${fin ? ` au ${fin.split('-').reverse().join('/')}` : ' (sans fin)'}` : '';
+    return {
+      ligne: l._ligne, erreurs,
+      libelle: [nom, r ? r.Libelle : v.Rubrique, detail, per].filter(Boolean).join(' · '),
+      donnees: { EmployeId: e ? e.Id : null, RubriqueId: r ? r.Id : null, Montant: montant, Taux: taux, DateDebut: debut, DateFin: fin, MontantPret: pret, DureeMois: duree, Actif: true },
+    };
+  });
+  return { lignes };
+}
+
 // ───────────────────────── Points d'entrée ─────────────────────────
 const TYPES = {
   employes: {
     nom: 'employés',
-    modele: () => T.modeleCsv(COLS_EMPLOYES.map((c) => c[1]), [[
-      'M101', 'DIOP', 'Awa', 'F', '14/03/1990', '1 234 1990 00123', '77 000 00 00', 'Dakar', '01/02/2024', 'CDI', '350000', '', '', 'non', 'M', '2', 'oui', '', '', '', 'Virement', 'CBAO', 'SN012 01001 000000000000 00', 'Comptable', 'Finances',
+    modele: async () => T.modeleCsv(COLS_EMPLOYES.map((c) => c[1]), [[
+      'M101', 'DIOP', 'Awa', 'F', '14/03/1990', '1 234 1990 00123', '77 000 00 00', 'Dakar', '01/02/2024', '', 'CDI', '350000', '', '', 'non', 'M', '2', 'oui', '', '', '', 'Virement', 'CBAO', 'SN012 01001 000000000000 00', 'Comptable', 'Finances',
     ]]),
   },
   variables: {
     nom: 'variables du mois',
-    modele: () => T.modeleCsv(COLS_VARIABLES.map((c) => c[1]), [
-      ['M101', 'HS_15', '6', '', '', 'Inventaire'], ['M101', 'PRIME_EXC', '', '25000', '', 'Prime exceptionnelle'], ['M102', '', '', '', '18', 'Arrivée le 9'],
+    modele: async (db) => {
+      const p = db ? await repo.periodeOuverte(db).catch(() => null) : null;
+      const per = p ? `${String(p.Mois).padStart(2, '0')}/${p.Annee}` : '';
+      return T.modeleCsv(COLS_VARIABLES.map((c) => c[1]), [
+        ['M101', 'HS_15', '6', '', '', 'Inventaire', per], ['M101', 'PRIME_EXC', '', '25000', '', 'Prime exceptionnelle', per], ['M102', '', '', '', '18', 'Arrivée le 9', per],
+      ]);
+    },
+  },
+  affectations: {
+    nom: 'rubriques affectées',
+    modele: async () => T.modeleCsv(COLS_AFFECTATIONS.map((c) => c[1]), [
+      ['M101', 'PRIME_LOG', '100000', '', '01/01/2027', '31/12/2027', '', ''],
+      ['M102', 'PRIME_TRANS', '26000', '', '01/01/2027', '', '', ''],
+      ['M101', 'PRET', '', '', '01/01/2027', '', '300000', '10'],
     ]),
   },
 };
+
+async function analyserType(db, type, lu) {
+  if (type === 'employes') return { lignes: await analyserEmployes(db, lu) };
+  if (type === 'affectations') return analyserAffectations(db, lu);
+  return analyserVariables(db, lu);
+}
 
 /** Analyse sans rien enregistrer : { total, valides, lignes: [{ ligne, libelle, erreurs }] }. */
 async function analyser(db, type, nomFichier, base64) {
   if (!TYPES[type]) throw new Error("Type d'import inconnu.");
   const lu = T.lireTableau(nomFichier, base64);
   if (!lu.lignes.length) throw new Error('Le fichier ne contient aucune ligne de données sous les en-têtes.');
-  const r = type === 'employes' ? { lignes: await analyserEmployes(db, lu) } : await analyserVariables(db, lu);
+  const r = await analyserType(db, type, lu);
   return {
     type, periode: r.periode || null, total: r.lignes.length, valides: r.lignes.filter((l) => !l.erreurs.length).length,
     lignes: r.lignes.map(({ ligne, libelle, erreurs }) => ({ ligne, libelle, erreurs })),
@@ -174,19 +274,27 @@ async function analyser(db, type, nomFichier, base64) {
 async function importer(db, type, nomFichier, base64, user) {
   if (!TYPES[type]) throw new Error("Type d'import inconnu.");
   const lu = T.lireTableau(nomFichier, base64);
-  const r = type === 'employes' ? { lignes: await analyserEmployes(db, lu) } : await analyserVariables(db, lu);
+  const r = await analyserType(db, type, lu);
   let ok = 0; const echecs = [];
   for (const l of r.lignes) {
     if (l.erreurs.length) continue;
     try {
       if (type === 'employes') await repo.saveEmploye(db, l.donnees, user);
+      else if (type === 'affectations') await repo.saveEmployeRubrique(db, l.donnees, user);
       else if (l.donnees.JoursTravailles != null) await repo.savePresence(db, l.donnees, user);
       else await repo.saveVariable(db, l.donnees, user);
       ok++;
     } catch (e) { echecs.push({ ligne: l.ligne, libelle: l.libelle, erreur: e.message }); }
   }
-  await repo.audit(db, user, 'IMPORT', type === 'employes' ? 'Employe' : 'VariablePaie', null, `${String(nomFichier || '').slice(0, 100)} : ${ok} ligne(s) importée(s), ${echecs.length} échec(s)`);
+  await repo.audit(db, user, 'IMPORT', { employes: 'Employe', affectations: 'EmployeRubrique' }[type] || 'VariablePaie', null, `${String(nomFichier || '').slice(0, 100)} : ${ok} ligne(s) importée(s), ${echecs.length} échec(s)`);
   return { importees: ok, ignorees: r.lignes.length - ok - echecs.length, echecs };
 }
 
-module.exports = { analyser, importer, TYPES, COLS_EMPLOYES, COLS_VARIABLES, ligneEmploye };
+/** En-têtes de la maquette : [{ entete, obligatoire }]. */
+function colonnes(type) {
+  const defs = { employes: COLS_EMPLOYES, variables: COLS_VARIABLES, affectations: COLS_AFFECTATIONS }[type];
+  if (!defs) throw new Error("Type d'import inconnu.");
+  return defs.map((d) => ({ entete: d[1], obligatoire: !!d[3] }));
+}
+
+module.exports = { colonnes, analyser, importer, TYPES, COLS_EMPLOYES, COLS_VARIABLES, COLS_AFFECTATIONS, ligneEmploye, enPeriode };

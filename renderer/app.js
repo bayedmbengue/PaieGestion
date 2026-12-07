@@ -528,6 +528,11 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.4.0', 'Décembre 2026', [
+    "Import des rubriques affectées sur une période, pour plusieurs agents (Rubriques de paie > Affectations > Importer) : montant mensuel, taux ou prêt, date de début et de fin.",
+    "Maquettes d'import (employés, variables du mois, rubriques affectées) : bouton « Télécharger la maquette » et liste des colonnes dans chaque fenêtre d'import.",
+    "Import des employés : colonne « Date d'ancienneté ». Variables du mois : colonne « Période (MM/AAAA) » facultative, contrôlée.",
+  ]],
   ['1.3.0', 'Décembre 2026', [
     "13ème mois (Paramètres > 13ème mois) : versé avec la paie du mois choisi (décembre par défaut), ajouté au brut imposable et aux cotisations.",
     "Montant : somme des rubriques cochées affectées à l'agent (salaire de base, prime d'ancienneté, indemnités…) ou forfait identique pour tous ; option au prorata de présence dans l'année.",
@@ -623,7 +628,8 @@ async function openAcomptes() {
 // ───────────── Importation Excel / CSV ─────────────
 const IMPORT_TYPES = {
   employes: { titre: 'Importer des employés', aide: "Une ligne par employé. Colonnes obligatoires : Matricule, Nom, Prénom, Date d'embauche, Salaire de base. Les matricules déjà présents dans PaieGestion sont refusés." },
-  variables: { titre: 'Importer les variables du mois', aide: 'Une ligne par élément : Matricule + Rubrique (code ou libellé du catalogue) avec Heures (heures supplémentaires) ou Montant. Pour des jours travaillés, laissez la rubrique vide et remplissez « Jours travaillés ».' },
+  variables: { titre: 'Importer les variables du mois', aide: "Éléments du mois en cours (période ouverte), pour plusieurs agents : une ligne par élément, Matricule + Rubrique (code ou libellé du catalogue) avec Heures (heures supplémentaires) ou Montant. Pour des jours travaillés, laissez la rubrique vide et remplissez « Jours travaillés ». La colonne « Période » (MM/AAAA) est facultative : si elle est remplie, elle doit être celle de la période ouverte." },
+  affectations: { titre: 'Importer des rubriques affectées sur une période', aide: "Rubriques versées ou retenues chaque mois entre deux dates (indemnités, primes fixes, cotisations, prêts…), pour plusieurs agents : une ligne par agent et par rubrique. Montant mensuel (ou Taux % pour une rubrique en pourcentage ; Montant du prêt + Durée pour un prêt). Date de fin vide = sans limite." },
 };
 function lireFichier(f) {
   return new Promise((resolve, reject) => {
@@ -638,7 +644,9 @@ function openImport(type, apres) {
   let fichier = null; let analyse = null;
   openModal({ title: t.titre, wide: true, body: `
     <p style="margin-top:0">${esc(t.aide)}</p>
-    <p class="muted">Fichier Excel (.xlsx, première feuille) ou CSV. La première ligne contient les en-têtes. <a href="#" id="im_mod">Télécharger le modèle</a></p>
+    <div class="banner" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span style="flex:1;min-width:260px"><b>1. Téléchargez la maquette</b>, remplissez-la dans Excel (une ligne par élément, sans modifier la première ligne), puis enregistrez-la en CSV ou en Excel (.xlsx).</span><button type="button" id="im_mod">Télécharger la maquette</button></div>
+    <details style="margin:8px 0"><summary class="muted" style="cursor:pointer">Colonnes de la maquette</summary><div id="im_cols" class="muted" style="margin-top:6px">…</div></details>
+    <p style="margin:10px 0 6px"><b>2. Choisissez le fichier rempli</b> puis analysez-le : rien n'est enregistré avant de cliquer sur « Importer ».</p>
     <div class="inline"><input type="file" id="im_f" accept=".xlsx,.csv,.txt"><button type="button" class="p" id="im_an">Analyser le fichier</button></div>
     <div id="im_res"></div>`,
   buttons: [cancelBtn, { label: 'Importer', cls: 'p', onClick: async () => {
@@ -652,7 +660,8 @@ function openImport(type, apres) {
   onOpen: (root) => {
     const btnImp = [...root.closest('.dlg').querySelectorAll('.df button')].pop();
     btnImp.disabled = true;
-    $('#im_mod', root).onclick = guard(async (ev) => { ev.preventDefault(); const r = await api('import:modele', type); if (r.saved) toast('Modèle enregistré.'); });
+    $('#im_mod', root).onclick = guard(async (ev) => { ev.preventDefault(); const r = await api('import:modele', type); if (r.saved) toast('Maquette enregistrée.'); });
+    api('import:colonnes', type).then((cols) => { $('#im_cols', root).innerHTML = cols.map((c) => `${esc(c.entete)}${c.obligatoire ? ' <b>(obligatoire)</b>' : ''}`).join(' · '); }).catch(() => {});
     $('#im_an', root).onclick = guard(async () => {
       const f = $('#im_f', root).files[0];
       if (!f) return toast('Choisissez un fichier.', 'warn');
@@ -1104,7 +1113,7 @@ async function tabRubriquesAffectations() {
       <select id="re_f"><option value="">Tous les employés</option>${emps.map((e) => `<option value="${e.Id}" ${String(state.rubEmp) === String(e.Id) ? 'selected' : ''}>${esc(e.Nom)} ${esc(e.Prenom)} (${esc(e.Matricule)})</option>`).join('')}</select>
       <select id="rr_f"><option value="">Toutes les rubriques</option>${rubs.map((r) => `<option value="${r.Id}" ${String(state.rubRub) === String(r.Id) ? 'selected' : ''}>${esc(r.Libelle)} (${esc(r.Code)})</option>`).join('')}</select>
       <select id="ra_f"><option value="1" ${state.rubActifOnly ? 'selected' : ''}>Actives uniquement</option><option value="0" ${!state.rubActifOnly ? 'selected' : ''}>Tout l'historique</option></select>
-      <span class="sp"></span>${write ? '<button class="p" id="addaff">+ Affecter une rubrique</button>' : ''}</div>
+      <span class="sp"></span>${write && can('paie') ? '<button id="impaff">Importer (Excel/CSV)…</button> ' : ''}${write ? '<button class="p" id="addaff">+ Affecter une rubrique</button>' : ''}</div>
     <p class="muted" style="margin-top:0">Les affectations actives sur la période sont reprises automatiquement lors du calcul mensuel. Clôturez une affectation avec une date de fin pour conserver l'historique.</p>
     <div class="tw"><table><thead><tr><th>Employé</th><th>Rubrique</th><th>Mode</th><th class="n">Valeur</th><th>Du</th><th>Au</th><th>Commentaire</th><th></th></tr></thead><tbody>
       ${rows.map((r) => {
@@ -1174,6 +1183,7 @@ async function tabRubriquesAffectations() {
   $('#rr_f').onchange = () => { state.rubRub = $('#rr_f').value; guard(tabRubriquesAffectations)(); };
   $('#ra_f').onchange = () => { state.rubActifOnly = $('#ra_f').value === '1'; guard(tabRubriquesAffectations)(); };
   if ($('#addaff')) $('#addaff').onclick = () => openAff(null);
+  if ($('#impaff')) $('#impaff').onclick = () => openImport('affectations', () => guard(tabRubriquesAffectations)());
   document.querySelectorAll('[data-eaf]').forEach((b) => { b.onclick = () => openAff(rows.find((x) => x.Id === Number(b.dataset.eaf))); });
   document.querySelectorAll('[data-caf]').forEach((b) => {
     b.onclick = () => {
