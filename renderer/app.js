@@ -528,6 +528,11 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.3.0', 'Décembre 2026', [
+    "13ème mois (Paramètres > 13ème mois) : versé avec la paie du mois choisi (décembre par défaut), ajouté au brut imposable et aux cotisations.",
+    "Montant : somme des rubriques cochées affectées à l'agent (salaire de base, prime d'ancienneté, indemnités…) ou forfait identique pour tous ; option au prorata de présence dans l'année.",
+    "Forfait individuel : affecter la rubrique « 13ème mois » à l'agent ; elle n'est jamais payée hors du mois de versement.",
+  ]],
   ['1.2.1', 'Décembre 2026', [
     "Prime d'ancienneté : base de calcul choisie une fois pour toutes les périodes (salaire de base de l'employé ou salaire de la grille). Réglée sur le salaire de base pour la convention SFD.",
     "Paie : « Calculer pour… » et « Recalculer » sur chaque ligne, pour ne recalculer que les employés choisis.",
@@ -952,7 +957,7 @@ const KINDS = {
   trimf: { title: 'Barème TRIMF (revenu annuel)', cols: [['SalaireMin', 'Revenu annuel de', 'n'], ['SalaireMax', 'à', 'n'], ['Montant', 'TRIMF annuelle', 'n'], ['DateDebut', 'Début', 'd'], ['DateFin', 'Fin', 'd'], ['Verifie', 'Vérifié', 'b']],
     fields: [['SalaireMin', 'Revenu annuel : de (FCFA)', 'number'], ['SalaireMax', 'Revenu annuel : à (vide = sans limite)', 'number'], ['Montant', 'TRIMF annuelle (FCFA, retenue par 12e chaque mois)', 'number'], ['DateDebut', 'Date de début', 'date'], ['DateFin', 'Date de fin', 'date'], ['Verifie', 'Barème vérifié auprès de la source officielle', 'check']] },
 };
-const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['conv', 'Convention collective'], ['ent', 'Entreprise'], ['users', 'Utilisateurs'], ['audit', "Journal d'audit"], ['backup', 'Sauvegarde'], ['diag', 'Diagnostic']];
+const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['conv', 'Convention collective'], ['treiz', '13ème mois'], ['ent', 'Entreprise'], ['users', 'Utilisateurs'], ['audit', "Journal d'audit"], ['backup', 'Sauvegarde'], ['diag', 'Diagnostic']];
 const TABS_ADMIN = new Set(['users', 'audit', 'backup', 'diag']);
 
 async function pageParams() {
@@ -964,6 +969,7 @@ async function pageParams() {
   else if (state.paramTab === 'cat' || state.paramTab === 'classe') await tabCategories(state.paramTab);
   else if (state.paramTab === 'ent') await tabEntreprise();
   else if (state.paramTab === 'conv') await tabConvention();
+  else if (state.paramTab === 'treiz') await tabTreizieme();
   else if (state.paramTab === 'audit') await tabAudit();
   else if (state.paramTab === 'backup') await tabSauvegarde();
   else if (state.paramTab === 'diag') await tabDiagnostic();
@@ -1199,6 +1205,35 @@ async function tabEntreprise() {
     ${inp('NINEA', 'NINEA', e.NINEA || '')}${inp('N° employeur IPRES', 'NumeroIPRES', e.NumeroIPRES || '')}${inp('N° employeur CSS', 'NumeroCSS', e.NumeroCSS || '')}</div></fieldset>
     ${ro ? '' : '<p><button class="p" type="submit">Enregistrer</button></p>'}</form></div>`;
   $('#entf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('ent:save', formData(ev.target)); toast('Entreprise enregistrée.'); });
+}
+
+// ───────────── 13ème mois ─────────────
+async function tabTreizieme() {
+  const d = await api('treiz:detail'); const ro = !can('admin');
+  const c = d.config || { actif: false, mois: 12, mode: 'RUBRIQUES', montant: null, rubriques: ['SALBASE', 'PRIME_ANC'], prorata: false };
+  $('#tabc').innerHTML = `<div class="bar"><h2>13ème mois</h2></div>
+    <p class="muted" style="margin:0 0 12px">Le 13ème mois est versé avec la paie du mois choisi. Il s'ajoute au brut et au brut imposable de ce mois (IR, TRIMF et cotisations calculés en conséquence).</p>
+    <section class="dcard"><form id="trf"><fieldset ${ro ? 'disabled' : ''}>
+      <div class="grid two">
+        ${chk('Verser un 13ème mois', 'actif', c.actif)}
+        ${sel('Mois de versement', 'mois', MOIS.map((m, i) => [i + 1, m]), c.mois)}
+        ${sel('Montant', 'mode', [['RUBRIQUES', "Somme des rubriques affectées à l'agent (cochées ci-dessous)"], ['FORFAIT', 'Montant forfaitaire, le même pour tous']], c.mode, 'span2')}
+      </div>
+      <div id="tr_rub" style="margin-top:10px"><div class="muted" style="margin-bottom:6px">Rubriques qui composent le 13ème mois (montants du mois de versement, salaire de base du contrat sans retenue d'absence) :</div>
+        <div class="grid two">${d.rubriques.map((r) => `<label class="f chk"><input type="checkbox" class="tr_r" value="${esc(r.Code)}" ${c.rubriques.includes(r.Code) ? 'checked' : ''}> <span>${esc(r.Libelle)}</span></label>`).join('')}</div></div>
+      <div id="tr_mt" class="grid two" style="margin-top:10px">${inp('Montant forfaitaire (FCFA)', 'montant', c.montant != null ? c.montant : '', 'number', 'min="1" step="1"')}</div>
+      <div style="margin-top:10px">${chk("Au prorata du temps de présence dans l'année (agents embauchés en cours d'année)", 'prorata', c.prorata)}</div>
+      <p class="muted" style="margin:10px 0 0"><b>Forfait propre à un agent :</b> affectez-lui la rubrique « 13ème mois » avec le montant voulu (fiche employé, Rubriques de paie, ou Variables du mois de versement). Ce montant remplace le calcul ci-dessus pour cet agent. Hors du mois de versement, la rubrique n'est jamais payée.</p>
+      ${ro ? '' : '<p style="margin:12px 0 0"><button class="p" type="submit">Enregistrer</button></p>'}
+    </fieldset></form></section>`;
+  const f = $('#trf');
+  const sync = () => { const forfait = f.mode.value === 'FORFAIT'; $('#tr_rub').style.display = forfait ? 'none' : ''; $('#tr_mt').style.display = forfait ? '' : 'none'; };
+  f.mode.onchange = sync; sync();
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const v = formData(f); v.rubriques = [...f.querySelectorAll('.tr_r:checked')].map((x) => x.value);
+    await api('treiz:save', v); toast('Paramètres du 13ème mois enregistrés.'); tabTreizieme();
+  });
 }
 
 // ───────────── Convention collective ─────────────

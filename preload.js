@@ -11,7 +11,7 @@ const CHANNELS = new Set([
   'params:list', 'params:save', 'params:delete', 'ent:get', 'ent:save',
   'users:list', 'users:create', 'users:setActive', 'users:resetPassword', 'users:unlock',
   'audit:list', 'audit:csv', 'backup:state', 'backup:setFolder', 'backup:run', 'backup:restoreScript', 'backup:reminder', 'diag:run', 'params:aValider',
-  'conv:detail', 'conv:choisir', 'conv:regle', 'conv:verifier', 'conv:grille', 'conv:grilleSuppr', 'conv:regleSuppr',
+  'treiz:detail', 'treiz:save', 'conv:detail', 'conv:choisir', 'conv:regle', 'conv:verifier', 'conv:grille', 'conv:grilleSuppr', 'conv:regleSuppr',
   'contrat:rappel', 'contrat:rappelAppliquer', 'acompte:list', 'acompte:save', 'acompte:delete', 'acompte:recu', 'simu:netBrut', 'import:modele', 'import:analyser', 'import:executer',
   'cat:list', 'cat:save',
   'conge:types', 'conge:typeSave', 'conge:list', 'conge:jours', 'conge:save', 'conge:statut', 'conge:delete', 'conge:soldes', 'conge:soldeInit',

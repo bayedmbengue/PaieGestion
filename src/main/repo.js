@@ -4,6 +4,7 @@ const { hashPassword, verifyPassword, validatePassword } = require('./auth');
 const { calcPartsTrimf } = require('./parts');
 const conges = require('./conges');
 const convention = require('./convention');
+const treizieme = require('./treizieme');
 const compta = require('./compta');
 const rubriques = require('./rubriques');
 
@@ -685,6 +686,15 @@ async function calculerPeriode(db, periodeId, user, employeIds) {
       minimumsCat = new Map((await run('SELECT Code, SalaireMinimum FROM paie.Categorie WHERE SalaireMinimum > 0')).map((c) => [String(c.Code).toUpperCase(), Number(c.SalaireMinimum)]));
     }
 
+    // 13ème mois : versé avec la paie du mois choisi par l'entreprise
+    const cfgTreiz = await treizieme.lire(run);
+    const moisTreiz = !!(cfgTreiz && cfgTreiz.actif && per.Mois === cfgTreiz.mois);
+    let rubTreiz = null;
+    if (moisTreiz) {
+      rubTreiz = (await run(`SELECT Id, Code, Libelle, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, Ordre
+        FROM paie.Rubrique WHERE Code = N'TREIZIEME'`))[0];
+      if (!rubTreiz) throw new Error("Rubrique « 13ème mois » introuvable : relancez l'application pour appliquer la mise à jour.");
+    }
     let employes = await run(`
       SELECT e.Id, e.Matricule, e.Nom, e.Prenom, e.EstCadre, e.NombreParts, e.SituationFamiliale, e.ConjointTravaille, e.DateSortie,
              e.DateEmbauche, e.DateAnciennete, k.SalaireBase, k.HeuresMensuelles, k.Categorie
@@ -773,6 +783,19 @@ async function calculerPeriode(db, periodeId, user, employeIds) {
       }
       const sb = rub.SALBASE;
       lignes.unshift({ RubriqueId: sb.Id, Code: sb.Code, Libelle: sb.Libelle, Type: 'GAIN', ModeCalcul: 'AUTO', Imposable: true, SoumisCotisation: true, SoumisCfceTrimf: true, PlafondExoneration: 0, ProrataJours: true, Ordre: sb.Ordre, Montant: Number(e.SalaireBase), Taux: null });
+      // 13ème mois : hors mois de versement, une affectation de la rubrique est ignorée ; au mois de versement,
+      // un montant affecté à l'employé (forfait individuel) l'emporte, sinon calcul selon les paramètres
+      if (cfgTreiz && cfgTreiz.actif && !moisTreiz) lignes = lignes.filter((l) => l.Code !== treizieme.CODE);
+      if (moisTreiz && !lignes.some((l) => l.Code === treizieme.CODE)) {
+        const t = treizieme.calculer(cfgTreiz, { lignes, salaireBase: Number(e.SalaireBase), dateEmbauche: e.DateEmbauche, annee: per.Annee });
+        if (t.montant > 0) {
+          lignes.push({ RubriqueId: rubTreiz.Id, Code: treizieme.CODE, Type: 'GAIN', ModeCalcul: 'AUTO',
+            Libelle: t.fraction < 1 ? `${rubTreiz.Libelle} (prorata ${String(Math.round(t.fraction * 1000) / 10).replace('.', ',')} % de l'année)` : rubTreiz.Libelle,
+            Imposable: rubTreiz.Imposable, SoumisCotisation: rubTreiz.SoumisCotisation, SoumisCfceTrimf: rubTreiz.SoumisCfceTrimf, PlafondExoneration: rubTreiz.PlafondExoneration,
+            ProrataJours: false, Ordre: rubTreiz.Ordre, Montant: t.montant, Taux: null,
+            BaseCalculee: t.fraction < 1 ? Math.round(t.montant / t.fraction) : null, TauxCalcule: t.fraction < 1 ? Math.round(t.fraction * 1000) / 10 : null });
+        }
+      }
       // Absences non rémunérées approuvées : retenue = salaire de base / diviseur x jours, qui réduit le brut
       const absences = await run(`SELECT c.DateDebut, c.DateFin, c.NombreJours FROM paie.Conge c
         JOIN paie.TypeConge t ON t.Id = c.TypeCongeId

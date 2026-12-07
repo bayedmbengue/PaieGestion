@@ -121,3 +121,14 @@ Une nouvelle grille ou une nouvelle version de règle prend effet à une date do
 ### Version 1.2.1
 - Migration `sql/migration_11.sql` (appliquée au démarrage) : base de calcul de la prime d'ancienneté choisie par l'entreprise, pour toutes les périodes (Paramètres > Convention collective). Pour la convention SFD, elle est réglée sur le **salaire de base**.
 - Paie mensuelle : « Calculer pour… » et « Recalculer » sur chaque ligne.
+
+## 13. Version 1.3.0 : 13ème mois
+
+Migration `sql/migration_12.sql` (appliquée au démarrage) : rubrique « 13ème mois » (gain imposable, soumis à cotisations, compte 6612) et paramètres de l'entreprise.
+
+Paramètres > 13ème mois : activer, choisir le mois de versement (décembre par défaut) et le montant :
+- **somme des rubriques** cochées, telles qu'affectées à chaque agent le mois du versement (salaire de base du contrat, prime d'ancienneté, indemnités…) ;
+- ou **forfait** identique pour tous ;
+- option **au prorata** du temps de présence dans l'année (au jour près) pour les agents embauchés en cours d'année.
+
+Forfait propre à un agent : lui affecter la rubrique « 13ème mois » avec le montant (fiche, Rubriques de paie ou Variables du mois). Hors du mois de versement, la rubrique n'est jamais payée. Le montant entre dans le brut imposable du mois : l'IR de décembre (régularisation annuelle) et les cotisations en tiennent compte.

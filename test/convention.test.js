@@ -65,7 +65,7 @@ const params = [['IPRES_RG_SAL', 5.6], ['IPRES_RG_PAT', 8.4], ['IPRES_RG_PLAFOND
   .concat(REDUCTION_FAMILLE.flatMap(([n, t, mi, ma]) => [{ Code: `RED_FAM_${n}_TAUX`, Valeur: t }, { Code: `RED_FAM_${n}_MIN`, Valeur: mi }, { Code: `RED_FAM_${n}_MAX`, Valeur: ma }]));
 const RUB = ['SALBASE', 'PRIME_ANC', 'IPRES_RG_SAL', 'IPRES_RCC_SAL', 'IPM_SAL', 'IR', 'TRIMF', 'IPRES_RG_PAT', 'IPRES_RCC_PAT', 'IPM_PAT', 'CSS_PF_PAT', 'CSS_ATMP_PAT', 'CFCE_PAT'];
 
-function fake({ auto = true, employe = {}, manuelle = false, grille = [['SFD-V.2', 121335.9]] } = {}) {
+function fake({ auto = true, employe = {}, manuelle = false, grille = [['SFD-V.2', 121335.9]], mois = 11, treiz = null, affectees = [] } = {}) {
   const inserted = { bulletins: [], lignes: [] };
   const run = async (sql, p) => {
     if (/FROM paie\.Conge c/.test(sql)) return [];
@@ -73,7 +73,9 @@ function fake({ auto = true, employe = {}, manuelle = false, grille = [['SFD-V.2
     if (/FROM paie\.PresencePeriode/.test(sql)) return [];
     if (/FROM paie\.CumulAnterieur WHERE/.test(sql)) return [];
     if (/FROM paie\.PeriodePaie WHERE Cloturee = 0/.test(sql)) return [];
-    if (/FROM paie\.PeriodePaie WHERE Id/.test(sql)) return [{ Id: 1, Annee: 2026, Mois: 11, Cloturee: false }];
+    if (/FROM paie\.PeriodePaie WHERE Id/.test(sql)) return [{ Id: 1, Annee: 2026, Mois: mois, Cloturee: false }];
+    if (/SELECT TreiziemeActif/.test(sql)) { if (!treiz) throw new Error('Requête inattendue : migration 12 absente'); return [treiz]; }
+    if (/FROM paie\.Rubrique WHERE Code = N'TREIZIEME'/.test(sql)) return [{ Id: 50, Code: 'TREIZIEME', Libelle: '13ème mois', Imposable: true, SoumisCotisation: true, SoumisCfceTrimf: true, PlafondExoneration: null, Ordre: 65 }];
     if (/FROM paie\.ParametreLegal/.test(sql)) return params;
     if (/FROM paie\.BaremeIR/.test(sql)) return [{ TrancheMin: 0, TrancheMax: 630000, Taux: 0 }, { TrancheMin: 630000, TrancheMax: 1500000, Taux: 20 }];
     if (/FROM paie\.BaremeTRIMF/.test(sql)) return [];
@@ -86,7 +88,7 @@ function fake({ auto = true, employe = {}, manuelle = false, grille = [['SFD-V.2
     if (/FROM paie\.Categorie WHERE SalaireMinimum/.test(sql)) return [];
     if (/FROM paie\.Employe e/.test(sql)) return [{ Id: 7, Matricule: 'M7', Nom: 'NDIAYE', Prenom: 'Fatou', EstCadre: 0, NombreParts: 1, SituationFamiliale: 'C', ConjointTravaille: false,
       SalaireBase: 150000, DateEmbauche: '2016-06-01', DateAnciennete: null, Categorie: 'SFD-V.2', ...employe }];
-    if (/UNION ALL/.test(sql)) return manuelle ? [{ RubriqueId: 2, Code: 'PRIME_ANC', Libelle: "Prime d'ancienneté", Type: 'GAIN', ModeCalcul: 'FIXE', Imposable: true, SoumisCotisation: true, SoumisCfceTrimf: true, Montant: 5000, Ordre: 10, EstVariable: 0 }] : [];
+    if (/UNION ALL/.test(sql)) return affectees.length ? affectees : manuelle ? [{ RubriqueId: 2, Code: 'PRIME_ANC', Libelle: "Prime d'ancienneté", Type: 'GAIN', ModeCalcul: 'FIXE', Imposable: true, SoumisCotisation: true, SoumisCfceTrimf: true, Montant: 5000, Ordre: 10, EstVariable: 0 }] : [];
     if (/DELETE FROM paie\.BulletinPaie/.test(sql)) return [];
     if (/INSERT INTO paie\.BulletinPaie/.test(sql)) { inserted.bulletins.push(p); return [{ Id: 99 }]; }
     if (/INSERT INTO paie\.LigneBulletin/.test(sql)) { inserted.lignes.push(p); return []; }
@@ -230,4 +232,58 @@ test("paie : la base choisie par l'entreprise (salaire de base) l'emporte sur la
   await repo.calculerPeriode(db, 1, null);
   const l = ligneAnc(db);
   assert.equal(l.g, 2570);   // 128 500 × 2 %, et non 159 388 × 2 %
+});
+
+
+// ───────── 13ème mois
+const T = require('../src/main/treizieme');
+const TREIZ = (o = {}) => ({ TreiziemeActif: true, TreiziemeMois: 12, TreiziemeMode: 'RUBRIQUES', TreiziemeMontant: null, TreiziemeRubriques: 'SALBASE,PRIME_ANC,PRIME_LOG', TreiziemeProrata: false, ...o });
+const LOG = { RubriqueId: 4, Code: 'PRIME_LOG', Libelle: 'Indemnité de logement', Type: 'GAIN', ModeCalcul: 'FIXE', Imposable: true, SoumisCotisation: true, SoumisCfceTrimf: true, Montant: 100000, Ordre: 40, EstVariable: 0 };
+const TRANS = { ...LOG, RubriqueId: 3, Code: 'PRIME_TRANS', Libelle: 'Indemnité de transport', Montant: 26000, Ordre: 30 };
+const ligne13 = (db) => db.inserted.lignes.find((x) => /13ème mois/.test(x.l));
+
+test('13ème mois : prorata de présence au jour près', () => {
+  assert.equal(T.fractionPresence('2020-03-01', 2026), 1);
+  assert.equal(T.fractionPresence('2026-01-01', 2026), 1);
+  assert.equal(Math.round(T.fractionPresence('2026-07-01', 2026) * 365), 184);
+  assert.equal(T.fractionPresence('2027-01-01', 2026), 0);
+});
+
+test('13ème mois en décembre : somme des rubriques cochées affectées à l\'agent (salaire + ancienneté + logement)', async () => {
+  const db = fake({ mois: 12, treiz: TREIZ(), affectees: [LOG, TRANS] });
+  await repo.calculerPeriode(db, 1, null);
+  // 150 000 + prime d'ancienneté 15 774 + logement 100 000 ; le transport n'est pas coché
+  assert.equal(ligne13(db).g, 150000 + 15774 + 100000);
+  assert.equal(db.inserted.bulletins[0].brut, 150000 + 15774 + 100000 + 26000 + 265774);
+});
+
+test('13ème mois : pas de versement hors du mois choisi, même si la rubrique est affectée', async () => {
+  const aff = { ...LOG, RubriqueId: 50, Code: 'TREIZIEME', Libelle: '13ème mois', Montant: 90000 };
+  const db = fake({ mois: 11, treiz: TREIZ(), affectees: [aff] });
+  await repo.calculerPeriode(db, 1, null);
+  assert.equal(ligne13(db), undefined);
+});
+
+test('13ème mois : un forfait affecté à l\'agent remplace le calcul', async () => {
+  const aff = { ...LOG, RubriqueId: 50, Code: 'TREIZIEME', Libelle: '13ème mois', Montant: 90000 };
+  const db = fake({ mois: 12, treiz: TREIZ(), affectees: [aff, LOG] });
+  await repo.calculerPeriode(db, 1, null);
+  const l = db.inserted.lignes.filter((x) => /13ème mois/.test(x.l));
+  assert.equal(l.length, 1);
+  assert.equal(l[0].g, 90000);
+});
+
+test('13ème mois : forfait identique pour tous, au prorata pour une embauche en cours d\'année', async () => {
+  const db = fake({ mois: 12, treiz: TREIZ({ TreiziemeMode: 'FORFAIT', TreiziemeMontant: 200000, TreiziemeProrata: true }), employe: { DateEmbauche: '2026-07-01' } });
+  await repo.calculerPeriode(db, 1, null);
+  assert.equal(ligne13(db).g, Math.round(200000 * 184 / 365));
+  assert.match(ligne13(db).l, /prorata 50,4 % de l'année/);
+});
+
+test('13ème mois : paramètres contrôlés à l\'enregistrement', async () => {
+  const db = { query: async () => [] };
+  await assert.rejects(T.enregistrer(db, { actif: true, mois: 12, mode: 'FORFAIT', montant: '' }, null, async () => {}), /montant forfaitaire/);
+  await assert.rejects(T.enregistrer(db, { actif: true, mois: 12, mode: 'RUBRIQUES', rubriques: [] }, null, async () => {}), /au moins une rubrique/);
+  await assert.rejects(T.enregistrer(db, { actif: true, mois: 13, mode: 'RUBRIQUES', rubriques: ['SALBASE'] }, null, async () => {}), /Mois/);
+  await T.enregistrer(db, { actif: true, mois: 12, mode: 'RUBRIQUES', rubriques: ['SALBASE', 'PRIME_ANC'] }, null, async () => {});
 });

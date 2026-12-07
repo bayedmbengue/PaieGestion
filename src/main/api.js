@@ -13,6 +13,7 @@ const diagnostic = require('./diagnostic');
 const complements = require('./complements');
 const importation = require('./importation');
 const convention = require('./convention');
+const treizieme = require('./treizieme');
 const { calcParts } = require('./parts');
 const conges = require('./conges');
 const { bulletinsDocument } = require('./bulletin');
@@ -247,6 +248,8 @@ function registerApi(handle, E) {
   handle('ent:save', 'admin', (d) => repo.saveEntreprise(db, d, E.user()));
 
   // ── Convention collective
+  handle('treiz:detail', 'read', () => treizieme.detail(db));
+  handle('treiz:save', 'admin', (d) => treizieme.enregistrer(db, d || {}, E.user(), repo.audit));
   handle('conv:detail', 'read', () => convention.detail(db));
   handle('conv:choisir', 'admin', (d) => convention.choisir(db, d || {}, E.user(), repo.audit));
   handle('conv:regle', 'admin', (d) => convention.enregistrerRegle(db, d || {}, E.user(), repo.audit));
