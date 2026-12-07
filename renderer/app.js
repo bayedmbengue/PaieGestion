@@ -1220,7 +1220,7 @@ async function tabTreizieme() {
         ${sel('Montant', 'mode', [['RUBRIQUES', "Somme des rubriques affectées à l'agent (cochées ci-dessous)"], ['FORFAIT', 'Montant forfaitaire, le même pour tous']], c.mode, 'span2')}
       </div>
       <div id="tr_rub" style="margin-top:10px"><div class="muted" style="margin-bottom:6px">Rubriques qui composent le 13ème mois (montants du mois de versement, salaire de base du contrat sans retenue d'absence) :</div>
-        <div class="grid two">${d.rubriques.map((r) => `<label class="f chk"><input type="checkbox" class="tr_r" value="${esc(r.Code)}" ${c.rubriques.includes(r.Code) ? 'checked' : ''}> <span>${esc(r.Libelle)}</span></label>`).join('')}</div></div>
+        <div class="grid two">${d.rubriques.map((r) => `<label class="f chk"><input type="checkbox" class="tr_r" value="${esc(r.Code)}" ${c.rubriques.includes(r.Code) ? 'checked' : ''}> <span>${esc(r.Libelle)} <span class="muted">(${esc(r.Code)})</span></span></label>`).join('')}</div></div>
       <div id="tr_mt" class="grid two" style="margin-top:10px">${inp('Montant forfaitaire (FCFA)', 'montant', c.montant != null ? c.montant : '', 'number', 'min="1" step="1"')}</div>
       <div style="margin-top:10px">${chk("Au prorata du temps de présence dans l'année (agents embauchés en cours d'année)", 'prorata', c.prorata)}</div>
       <p class="muted" style="margin:10px 0 0"><b>Forfait propre à un agent :</b> affectez-lui la rubrique « 13ème mois » avec le montant voulu (fiche employé, Rubriques de paie, ou Variables du mois de versement). Ce montant remplace le calcul ci-dessus pour cet agent. Hors du mois de versement, la rubrique n'est jamais payée.</p>
@@ -1232,7 +1232,9 @@ async function tabTreizieme() {
   f.onsubmit = guard(async (ev) => {
     ev.preventDefault();
     const v = formData(f); v.rubriques = [...f.querySelectorAll('.tr_r:checked')].map((x) => x.value);
-    await api('treiz:save', v); toast('Paramètres du 13ème mois enregistrés.'); tabTreizieme();
+    await api('treiz:save', v);
+    const lib = v.rubriques.map((c) => (d.rubriques.find((r) => r.Code === c) || {}).Libelle || c).join(' + ');
+    toast(`13ème mois enregistré${v.mode === 'FORFAIT' ? ' (forfait)' : ` : ${lib}`}. Recalculez la paie du mois de versement.`); tabTreizieme();
   });
 }
 
