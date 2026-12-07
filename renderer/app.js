@@ -1198,7 +1198,10 @@ async function tabEntreprise() {
 
 // ───────────── Convention collective ─────────────
 async function tabConvention() {
-  const d = await api('conv:detail'); const ro = !can('admin');
+  const [d, travail] = await Promise.all([api('conv:detail'), api('per:ouverte').catch(() => null)]); const ro = !can('admin');
+  // Date d'effet proposée : 1er jour de la période de paie ouverte, pour que le changement s'applique à la paie en cours
+  const effet = travail ? `${travail.Annee}-${String(travail.Mois).padStart(2, '0')}-01` : `${today().slice(0, 7)}-01`;
+  const aideEffet = travail ? `Pour s'appliquer à la paie de ${MOIS[travail.Mois - 1]} ${travail.Annee} (période ouverte), la date d'effet doit être au plus tard le ${fmtDate(effet)}. Une date postérieure ne s'appliquera qu'aux mois suivants.` : '';
   const conv = d.conventions.find((c) => c.Code === d.conventionCode);
   const auj = today();
   const enCours = (r) => fmtIso(r.DateDebut) <= auj && (!r.DateFin || fmtIso(r.DateFin) >= auj);
@@ -1259,7 +1262,8 @@ async function tabConvention() {
     const type = b.dataset.regle; const r = d.regles.find((x) => x.Type === type && enCours(x)) || d.regles.find((x) => x.Type === type);
     openModal({ title: `Nouvelle version — ${d.types[type]}`, wide: true,
       body: `<p class="muted">La version en vigueur s'arrêtera la veille de la date d'effet. Les mois déjà calculés ne sont pas modifiés. Format : JSON (reprenez la version actuelle et changez les valeurs).</p>
-        <form id="rgf" class="grid two">${inp("Date d'effet *", 'dateDebut', '', 'date', 'required')}${inp('Source (texte, avenant, article)', 'source', '')}
+        <form id="rgf" class="grid two">${inp("Date d'effet *", 'dateDebut', effet, 'date', 'required')}${inp('Source (texte, avenant, article)', 'source', '')}
+        ${aideEffet ? `<p class="muted span2" style="margin:-4px 0 0">${aideEffet}</p>` : ''}
         ${type === 'ANCIENNETE' ? sel('Base de calcul de la prime', 'base', [['GRILLE', 'Salaire de la grille de la catégorie (minimum conventionnel)'], ['SALAIRE_BASE', "Salaire de base de l'employé (contrat)"]], (r && r.Valeur.base) || 'GRILLE', 'span2') : ''}
         <label class="f span2"><span>Règle</span><textarea name="valeur" rows="10" style="font-family:monospace;font-size:12px">${esc(JSON.stringify(r ? r.Valeur : {}, null, 2))}</textarea></label></form>`,
       buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => {
@@ -1272,7 +1276,8 @@ async function tabConvention() {
     const codes = [...new Set(d.grilles.map((g) => g.CategorieCode))].sort();
     openModal({ title: 'Nouvelle grille des salaires', wide: true,
       body: `<p class="muted">Saisissez les nouveaux salaires minimums. La grille actuelle reste appliquée aux mois antérieurs à la date d'effet : pour qu'une paie utilise la nouvelle grille, la date d'effet doit être au plus tard le dernier jour de ce mois (ex. 01/11/2026 pour la paie de novembre 2026), puis recalculez la paie.</p>
-        <form id="gnf"><div class="grid two">${inp("Date d'effet *", 'dateDebut', '', 'date', 'required')}${inp('Source (accord, avenant)', 'source', '')}</div>
+        <form id="gnf"><div class="grid two">${inp("Date d'effet *", 'dateDebut', effet, 'date', 'required')}${inp('Source (accord, avenant)', 'source', '')}
+        ${aideEffet ? `<p class="muted span2" style="margin:-4px 0 0">${aideEffet}</p>` : ''}</div>
         <div class="tw" style="max-height:50vh"><table><thead><tr><th>Catégorie</th><th class="n">Actuel</th><th class="n">Nouveau montant</th></tr></thead><tbody>
         ${codes.map((c) => `<tr><td>${esc(c)} <span class="muted">${esc((cur.get(c) || {}).Libelle || '')}</span></td><td class="n">${cur.get(c) ? fmt2(cur.get(c).Montant) : ''}</td>
           <td class="n"><input name="m_${esc(c)}" type="number" step="0.01" min="0" value="${cur.get(c) ? cur.get(c).Montant : ''}" style="width:140px;text-align:right"></td></tr>`).join('')}

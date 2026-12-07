@@ -98,8 +98,8 @@ async function enVigueur(run, date) {
   const conv = (await run('SELECT Id, Code, Libelle FROM paie.Convention WHERE Code = @c', { c: ent.ConventionCode }))[0];
   if (!conv) return { convention: null, regles: {}, primeAncienneteAuto: false };
   const rows = await run(`SELECT Type, Valeur, DateDebut, Source, Verifie FROM paie.RegleConvention
-    WHERE ConventionId = @id AND DateDebut <= @d AND (DateFin IS NULL OR DateFin >= @d)`, { id: conv.Id, d: date });
-  const regles = {};
+    WHERE ConventionId = @id AND DateDebut <= @d AND (DateFin IS NULL OR DateFin >= @d) ORDER BY DateDebut`, { id: conv.Id, d: date });
+  const regles = {};   // tri par date : si deux versions se chevauchent, la plus récente l'emporte
   for (const r of rows) {
     try { regles[r.Type] = { ...JSON.parse(r.Valeur), _source: r.Source, _depuis: iso(r.DateDebut), _verifie: !!r.Verifie }; } catch (e) { /* règle illisible : ignorée */ }
   }
@@ -109,7 +109,7 @@ async function enVigueur(run, date) {
 /** Montants de la grille en vigueur à `date` pour une convention : Map code catégorie → montant. */
 async function grille(run, conventionId, date) {
   const rows = await run(`SELECT CategorieCode, Montant FROM paie.GrilleSalaire
-    WHERE ConventionId = @id AND DateDebut <= @d AND (DateFin IS NULL OR DateFin >= @d)`, { id: conventionId, d: date });
+    WHERE ConventionId = @id AND DateDebut <= @d AND (DateFin IS NULL OR DateFin >= @d) ORDER BY DateDebut`, { id: conventionId, d: date });
   return new Map(rows.map((r) => [String(r.CategorieCode).toUpperCase(), Number(r.Montant)]));
 }
 
