@@ -528,6 +528,11 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.2.1', 'Décembre 2026', [
+    "Prime d'ancienneté : base de calcul choisie une fois pour toutes les périodes (salaire de base de l'employé ou salaire de la grille). Réglée sur le salaire de base pour la convention SFD.",
+    "Paie : « Calculer pour… » et « Recalculer » sur chaque ligne, pour ne recalculer que les employés choisis.",
+    "Convention : date d'effet préremplie au début de la période ouverte ; suppression d'une grille ou d'une version de règle saisie par erreur.",
+  ]],
   ['1.2.0', 'Décembre 2026', [
     "Conventions collectives : choix de la convention du secteur d'activité (Paramètres > Convention collective). Livrées : CCNI 2019 et convention des Systèmes Financiers Décentralisés (microfinance).",
     "Grille des salaires par catégorie, datée : la grille SFD 2010 et le barème de janvier 2020 sont chargés ; une nouvelle grille s'ajoute sans modifier les mois passés.",
@@ -1215,8 +1220,9 @@ async function tabConvention() {
     <section class="dcard"><form id="convf"><fieldset ${ro ? 'disabled' : ''}><div class="grid two">
       ${sel("Secteur d'activité / convention appliquée", 'conventionCode', [['', '— Aucune (règles saisies à la main)']].concat(d.conventions.map((c) => [c.Code, `${c.Libelle}${c.Secteur ? ` — ${c.Secteur}` : ''}`])), d.conventionCode || '', 'span2')}
       ${chk("Calculer automatiquement la prime d'ancienneté selon la convention", 'primeAncienneteAuto', d.primeAncienneteAuto)}
+      ${sel("Base de calcul de la prime d'ancienneté (toutes périodes)", 'primeAncienneteBase', [['SALAIRE_BASE', "Salaire de base de l'employé (contrat)"], ['GRILLE', 'Salaire de la grille de sa catégorie (minimum conventionnel)']], d.primeAncienneteBase || ((d.regles.find((r) => r.Type === 'ANCIENNETE') || {}).Valeur || {}).base || 'GRILLE')}
       </div>${conv && conv.Reference ? `<p class="muted" style="margin:6px 0 0">Référence : ${esc(conv.Reference)}</p>` : ''}
-      <p class="muted" style="margin:6px 0 0">Calcul automatique : la prime est ajoutée à chaque bulletin, sur la base du salaire de la grille de la catégorie du contrat, à partir de la date d'ancienneté de l'employé (ou de sa date d'embauche). Une prime d'ancienneté saisie à la main est alors ignorée.</p>
+      <p class="muted" style="margin:6px 0 0">Calcul automatique : la prime (base choisie × taux de la convention selon l'ancienneté) est ajoutée à chaque bulletin, à partir de la date d'ancienneté de l'employé (ou de sa date d'embauche). Une prime d'ancienneté saisie à la main est alors ignorée. Après un changement, recalculez la paie du mois ouvert.</p>
       ${ro ? '' : '<p style="margin:10px 0 0"><button class="p" type="submit">Enregistrer</button></p>'}</fieldset></form></section>
     ${!conv ? '' : `
     <div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Règles de la convention</h2></div>
@@ -1264,11 +1270,10 @@ async function tabConvention() {
       body: `<p class="muted">La version en vigueur s'arrêtera la veille de la date d'effet. Les mois déjà calculés ne sont pas modifiés. Format : JSON (reprenez la version actuelle et changez les valeurs).</p>
         <form id="rgf" class="grid two">${inp("Date d'effet *", 'dateDebut', effet, 'date', 'required')}${inp('Source (texte, avenant, article)', 'source', '')}
         ${aideEffet ? `<p class="muted span2" style="margin:-4px 0 0">${aideEffet}</p>` : ''}
-        ${type === 'ANCIENNETE' ? sel('Base de calcul de la prime', 'base', [['GRILLE', 'Salaire de la grille de la catégorie (minimum conventionnel)'], ['SALAIRE_BASE', "Salaire de base de l'employé (contrat)"]], (r && r.Valeur.base) || 'GRILLE', 'span2') : ''}
+        ${type === 'ANCIENNETE' ? `<p class="muted span2" style="margin:0">La base de calcul (salaire de base ou grille) se règle en haut de l'écran, pour toutes les périodes.</p>` : ''}
         <label class="f span2"><span>Règle</span><textarea name="valeur" rows="10" style="font-family:monospace;font-size:12px">${esc(JSON.stringify(r ? r.Valeur : {}, null, 2))}</textarea></label></form>`,
       buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => {
         const f = formData($('#rgf'));
-        if (type === 'ANCIENNETE') { let v; try { v = JSON.parse(f.valeur); } catch (err) { throw new Error('Règle illisible : vérifiez le texte.'); } v.base = f.base; f.valeur = JSON.stringify(v); delete f.base; }
         await api('conv:regle', { type, ...f }); toast('Règle enregistrée (à vérifier).'); tabConvention(); return true; } }] });
   }; });
   if ($('#gnew')) $('#gnew').onclick = () => {

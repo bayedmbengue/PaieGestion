@@ -222,3 +222,12 @@ test('paie : calcul pour des employés choisis seulement', async () => {
   await assert.rejects(repo.calculerPeriode(db2, 1, null, [99]), /Aucun des employés choisis/);
   assert.equal(db2.inserted.bulletins.length, 0);
 });
+
+test("paie : la base choisie par l'entreprise (salaire de base) l'emporte sur la règle, pour toutes les périodes", async () => {
+  const db = fake({ employe: { DateEmbauche: '2024-11-02', SalaireBase: 128500, Categorie: 'SFD-VII.1' }, grille: [['SFD-VII.1', 159387.9]] });
+  const tx = db.tx;
+  db.tx = (fn) => tx((run) => fn(async (sql, p) => (/SELECT PrimeAncienneteBase FROM paie\.Entreprise/.test(sql) ? [{ PrimeAncienneteBase: 'SALAIRE_BASE' }] : run(sql, p))));
+  await repo.calculerPeriode(db, 1, null);
+  const l = ligneAnc(db);
+  assert.equal(l.g, 2570);   // 128 500 × 2 %, et non 159 388 × 2 %
+});

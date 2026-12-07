@@ -117,3 +117,7 @@ Au démarrage, PaieGestion applique la migration `sql/migration_10.sql` (sinon :
 Calcul : prime = salaire de la grille de la catégorie (en vigueur le mois de paie) × taux. Taux SFD depuis le 1er janvier 2023 (avenant du 15 mars 2023) : 2 % après 2 ans, +1 point par an jusqu'à 7 ans, +2 points par an dès la 8e année, +3 points par an dès la 15e (7 % à 7 ans, 13 % à 10 ans, 24 % à 15 ans, 39 % à 20 ans). Avant 2023 : +1 point par an, plafonné à 30 ans.
 
 Une nouvelle grille ou une nouvelle version de règle prend effet à une date donnée ; les mois antérieurs ne changent pas.
+
+### Version 1.2.1
+- Migration `sql/migration_11.sql` (appliquée au démarrage) : base de calcul de la prime d'ancienneté choisie par l'entreprise, pour toutes les périodes (Paramètres > Convention collective). Pour la convention SFD, elle est réglée sur le **salaire de base**.
+- Paie mensuelle : « Calculer pour… » et « Recalculer » sur chaque ligne.

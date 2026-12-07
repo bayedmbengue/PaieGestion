@@ -103,7 +103,18 @@ async function enVigueur(run, date) {
   for (const r of rows) {
     try { regles[r.Type] = { ...JSON.parse(r.Valeur), _source: r.Source, _depuis: iso(r.DateDebut), _verifie: !!r.Verifie }; } catch (e) { /* règle illisible : ignorée */ }
   }
+  // Base de calcul choisie par l'entreprise : elle s'applique à toutes les versions de la règle
+  const baseEnt = await baseAnciennete(run);
+  if (baseEnt && regles.ANCIENNETE) regles.ANCIENNETE.base = baseEnt;
   return { convention: conv, regles, primeAncienneteAuto: !!ent.PrimeAncienneteAuto };
+}
+
+/** Base de la prime d'ancienneté choisie par l'entreprise (GRILLE, SALAIRE_BASE) ou null = celle de la règle. */
+async function baseAnciennete(run) {
+  try {
+    const b = ((await run('SELECT PrimeAncienneteBase FROM paie.Entreprise WHERE Id = 1'))[0] || {}).PrimeAncienneteBase;
+    return b === 'GRILLE' || b === 'SALAIRE_BASE' ? b : null;
+  } catch (e) { return null; }   // migration 11 absente
 }
 
 /** Montants de la grille en vigueur à `date` pour une convention : Map code catégorie → montant. */
@@ -118,18 +129,27 @@ async function detail(db) {
   const ent = (await db.query('SELECT ConventionCode, PrimeAncienneteAuto FROM paie.Entreprise WHERE Id = 1'))[0] || {};
   const conventions = await db.query('SELECT Id, Code, Libelle, Secteur, Reference FROM paie.Convention WHERE Actif = 1 ORDER BY Libelle');
   const conv = conventions.find((c) => c.Code === ent.ConventionCode) || null;
+  const baseEnt = await baseAnciennete((t, x) => db.query(t, x));
   const regles = conv ? (await db.query(`SELECT Id, Type, Valeur, DateDebut, DateFin, Source, Verifie FROM paie.RegleConvention
-    WHERE ConventionId = @id ORDER BY Type, DateDebut DESC`, { id: conv.Id })).map((r) => { const v = JSON.parse(r.Valeur); return { ...r, Valeur: v, Resume: resumeRegle(r.Type, v) }; }) : [];
+    WHERE ConventionId = @id ORDER BY Type, DateDebut DESC`, { id: conv.Id })).map((r) => {
+    const v = JSON.parse(r.Valeur);
+    const eff = r.Type === 'ANCIENNETE' && baseEnt ? { ...v, base: baseEnt } : v;   // affichage de la base réellement appliquée
+    return { ...r, Valeur: v, Resume: resumeRegle(r.Type, eff) };
+  }) : [];
   const grilles = conv ? await db.query(`SELECT g.Id, g.CategorieCode, c.Libelle, g.Montant, g.DateDebut, g.DateFin, g.Source
     FROM paie.GrilleSalaire g LEFT JOIN paie.Categorie c ON c.Code = g.CategorieCode WHERE g.ConventionId = @id ORDER BY g.DateDebut DESC, g.CategorieCode`, { id: conv.Id }) : [];
-  return { conventions, conventionCode: ent.ConventionCode || null, primeAncienneteAuto: !!ent.PrimeAncienneteAuto, regles, grilles, types: TYPES };
+  return { conventions, conventionCode: ent.ConventionCode || null, primeAncienneteAuto: !!ent.PrimeAncienneteAuto, primeAncienneteBase: baseEnt, regles, grilles, types: TYPES };
 }
 
-async function choisir(db, { conventionCode, primeAncienneteAuto }, user, audit) {
+async function choisir(db, { conventionCode, primeAncienneteAuto, primeAncienneteBase }, user, audit) {
   const code = conventionCode ? String(conventionCode) : null;
   if (code && !(await db.query('SELECT 1 AS x FROM paie.Convention WHERE Code = @c AND Actif = 1', { c: code })).length) throw new Error('Convention inconnue.');
   await db.query('UPDATE paie.Entreprise SET ConventionCode = @c, PrimeAncienneteAuto = @a WHERE Id = 1', { c: code, a: code && primeAncienneteAuto ? 1 : 0 });
-  await audit(db, user, 'MODIFICATION', 'Convention', null, `${code || 'aucune'} ; prime d'ancienneté automatique : ${code && primeAncienneteAuto ? 'oui' : 'non'}`);
+  if (primeAncienneteBase !== undefined) {
+    const b = ['GRILLE', 'SALAIRE_BASE'].includes(primeAncienneteBase) ? primeAncienneteBase : null;
+    await db.query('UPDATE paie.Entreprise SET PrimeAncienneteBase = @b WHERE Id = 1', { b });
+  }
+  await audit(db, user, 'MODIFICATION', 'Convention', null, `${code || 'aucune'} ; prime d'ancienneté automatique : ${code && primeAncienneteAuto ? 'oui' : 'non'}${primeAncienneteBase ? ` ; base : ${primeAncienneteBase === 'SALAIRE_BASE' ? 'salaire de base' : 'grille'}` : ''}`);
 }
 
 /** Nouvelle version d'une règle à partir d'une date : la version en cours se termine la veille. */
