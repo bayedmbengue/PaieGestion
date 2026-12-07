@@ -1213,7 +1213,7 @@ async function tabTreizieme() {
   const c = d.config || { actif: false, mois: 12, mode: 'RUBRIQUES', montant: null, rubriques: ['SALBASE', 'PRIME_ANC'], prorata: false };
   $('#tabc').innerHTML = `<div class="bar"><h2>13ème mois</h2></div>
     <p class="muted" style="margin:0 0 12px">Le 13ème mois est versé avec la paie du mois choisi. Il s'ajoute au brut et au brut imposable de ce mois (IR, TRIMF et cotisations calculés en conséquence).</p>
-    <section class="dcard"><form id="trf"><fieldset ${ro ? 'disabled' : ''}>
+    <section class="dcard"><form id="trf" novalidate><fieldset ${ro ? 'disabled' : ''}>
       <div class="grid two">
         ${chk('Verser un 13ème mois', 'actif', c.actif)}
         ${sel('Mois de versement', 'mois', MOIS.map((m, i) => [i + 1, m]), c.mois)}
@@ -1227,7 +1227,8 @@ async function tabTreizieme() {
       ${ro ? '' : '<p style="margin:12px 0 0"><button class="p" type="submit">Enregistrer</button></p>'}
     </fieldset></form></section>`;
   const f = $('#trf');
-  const sync = () => { const forfait = f.mode.value === 'FORFAIT'; $('#tr_rub').style.display = forfait ? 'none' : ''; $('#tr_mt').style.display = forfait ? '' : 'none'; };
+  // Le champ masqué est désactivé : un contrôle invalide caché bloquait l'enregistrement sans aucun message
+  const sync = () => { const forfait = f.mode.value === 'FORFAIT'; $('#tr_rub').style.display = forfait ? 'none' : ''; $('#tr_mt').style.display = forfait ? '' : 'none'; f.montant.disabled = !forfait; };
   f.mode.onchange = sync; sync();
   f.onsubmit = guard(async (ev) => {
     ev.preventDefault();
