@@ -289,3 +289,11 @@ test('13ème mois : paramètres contrôlés à l\'enregistrement', async () => {
   await assert.rejects(T.enregistrer(db, { actif: true, mois: 13, mode: 'RUBRIQUES', rubriques: ['SALBASE'] }, null, async () => {}), /Mois/);
   await T.enregistrer(db, { actif: true, mois: 12, mode: 'RUBRIQUES', rubriques: ['SALBASE', 'PRIME_ANC'] }, null, async () => {});
 });
+
+test('13ème mois : libellé trop long résumé (colonne de 100 caractères)', async () => {
+  const TR = { ...TRANS }; const ex = { ...LOG, RubriqueId: 6, Code: 'PRIME_EXC', Libelle: 'Prime exceptionnelle de fin d\'année accordée par la direction', Montant: 5000 };
+  const db = fake({ mois: 12, treiz: TREIZ({ TreiziemeRubriques: 'SALBASE,PRIME_ANC,PRIME_TRANS,PRIME_LOG,PRIME_EXC' }), affectees: [LOG, TR, ex] });
+  await repo.calculerPeriode(db, 1, null);
+  assert.equal(ligne13(db).l, '13ème mois (5 rubriques)');
+  assert.ok(db.inserted.lignes.every((x) => String(x.l).length <= 100));
+});

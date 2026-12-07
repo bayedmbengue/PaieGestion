@@ -670,6 +670,17 @@ async function unverifiedCount(db) {
   return r[0].n;
 }
 
+/** Libellé du 13ème mois : sa composition si elle tient sur la ligne, sinon le nombre de rubriques. */
+function libelleTreizieme(base, parts, fraction) {
+  const pr = fraction < 1 ? ` ; prorata ${String(Math.round(fraction * 1000) / 10).replace('.', ',')} % de l'année` : '';
+  const complet = `${base} (${parts.join(' + ')}${pr})`;
+  if (complet.length <= 100) return complet;
+  return `${base} (${parts.length} rubriques${pr})`;
+}
+
+/** Libellé de ligne de bulletin limité à 100 caractères (taille de la colonne). */
+const libelleCourt = (l) => { const t = String(l || ''); return t.length <= 100 ? t : `${t.slice(0, 99)}…`; };
+
 /**
  * Calcule les bulletins d'une période. `employeIds` (facultatif) : ne recalcule que ces employés ;
  * les bulletins des autres restent tels quels (l'IR en cumul ne dépend que des mois précédents du même employé).
@@ -805,7 +816,7 @@ async function calculerPeriode(db, periodeId, user, employeIds) {
         if (t.montant > 0) {
           lignes.push({ RubriqueId: rubTreiz.Id, Code: treizieme.CODE, Type: 'GAIN', ModeCalcul: 'AUTO',
             // le libellé dit de quoi le montant est fait : le bulletin s'explique de lui-même
-            Libelle: `${rubTreiz.Libelle} (${cfgTreiz.mode === 'FORFAIT' ? 'forfait' : t.parts.join(' + ')}${t.fraction < 1 ? ` ; prorata ${String(Math.round(t.fraction * 1000) / 10).replace('.', ',')} % de l'année` : ''})`,
+            Libelle: libelleTreizieme(rubTreiz.Libelle, cfgTreiz.mode === 'FORFAIT' ? ['forfait'] : t.parts, t.fraction),
             Imposable: rubTreiz.Imposable, SoumisCotisation: rubTreiz.SoumisCotisation, SoumisCfceTrimf: rubTreiz.SoumisCfceTrimf, PlafondExoneration: rubTreiz.PlafondExoneration,
             ProrataJours: false, Ordre: rubTreiz.Ordre, Montant: t.montant, Taux: null,
             BaseCalculee: t.fraction < 1 ? Math.round(t.montant / t.fraction) : null, TauxCalcule: t.fraction < 1 ? Math.round(t.fraction * 1000) / 10 : null });
@@ -844,7 +855,7 @@ async function calculerPeriode(db, periodeId, user, employeIds) {
 
       const ins = (rubId, lib, ordre, base, taux, gain, ret, pat) => run(
         `INSERT INTO paie.LigneBulletin (BulletinId, RubriqueId, Libelle, Base, Taux, MontantGain, MontantRetenue, MontantPatronal, Ordre)
-         VALUES (@b,@r,@l,@base,@taux,@g,@ret,@pat,@o)`, { b: bid, r: rubId, l: lib, base, taux, g: gain, ret, pat, o: ordre });
+         VALUES (@b,@r,@l,@base,@taux,@g,@ret,@pat,@o)`, { b: bid, r: rubId, l: libelleCourt(lib), base, taux, g: gain, ret, pat, o: ordre });
       const cot = (code, base, paramTaux, sal, pat) => {
         if (!sal && !pat) return null;
         const ri = rub[code];
