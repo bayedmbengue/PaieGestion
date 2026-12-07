@@ -473,6 +473,19 @@ async function getOrCreatePeriode(db, annee, mois) {
   if (!r[0]) {
     const w = await periodeOuverte(db);
     if (w) throw new Error(`La période ${nomPeriode(w)} est ouverte : clôturez-la avant d'ouvrir ${nomPeriode({ Annee: annee, Mois: mois })}.`);
+    // Les périodes se suivent : l'IR et la TRIMF se calculent en cumul sur l'année, un mois sauté ou ouvert après
+    // un mois suivant fausserait la régularisation de décembre.
+    const k = annee * 12 + mois;
+    const voisins = (await db.query(`SELECT MAX(Annee * 12 + Mois) AS dernier FROM paie.PeriodePaie`))[0] || {};
+    const dernier = voisins.dernier != null ? Number(voisins.dernier) : null;
+    const nomK = (x) => nomPeriode({ Annee: Math.floor((x - 1) / 12), Mois: ((x - 1) % 12) + 1 });
+    if (dernier != null && dernier > k) {
+      throw new Error(`${nomPeriode({ Annee: annee, Mois: mois })} ne peut pas être ouverte : ${nomK(dernier)} existe déjà. Les mois se calculent dans l'ordre (IR en cumul sur l'année). `
+        + "Pour des salaires versés avant l'utilisation de PaieGestion, utilisez « Reprise des cumuls ».");
+    }
+    if (dernier != null && dernier < k - 1) {
+      throw new Error(`Ouvrez d'abord ${nomK(dernier + 1)} : les mois se calculent dans l'ordre, sans en sauter (IR en cumul sur l'année).`);
+    }
     await db.query('INSERT INTO paie.PeriodePaie (Annee, Mois) VALUES (@a, @m)', { a: annee, m: mois });
     r = await db.query('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Annee=@a AND Mois=@m', { a: annee, m: mois });
   }
