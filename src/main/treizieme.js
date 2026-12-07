@@ -51,7 +51,11 @@ function calculer(cfg, { lignes, salaireBase, dateEmbauche, annee }) {
       let m = 0;
       if (code === 'SALBASE') m = Number(salaireBase) || 0;
       else for (const l of lignes) if (l.Code === code && l.Type === 'GAIN' && l.ModeCalcul !== 'HEURES') m += rubriques.montantLigne(l, salaireBase);
-      if (m > 0) { montant += m; parts.push(code); }
+      if (m > 0) {
+        montant += m;
+        const lib = code === 'SALBASE' ? 'salaire de base' : String((lignes.find((l) => l.Code === code) || {}).Libelle || code).replace(/\s*\(.*\)\s*$/, '');
+        parts.push(lib.charAt(0).toLowerCase() + lib.slice(1));
+      }
     }
   }
   let fraction = 1;

@@ -799,11 +799,13 @@ async function calculerPeriode(db, periodeId, user, employeIds) {
       // 13ème mois : hors mois de versement, une affectation de la rubrique est ignorée ; au mois de versement,
       // un montant affecté à l'employé (forfait individuel) l'emporte, sinon calcul selon les paramètres
       if (cfgTreiz && cfgTreiz.actif && !moisTreiz) lignes = lignes.filter((l) => l.Code !== treizieme.CODE);
+      if (moisTreiz) for (const l of lignes) if (l.Code === treizieme.CODE) l.Libelle = `${String(l.Libelle).replace(/\s*\(.*\)\s*$/, '')} (montant propre à l'agent)`;
       if (moisTreiz && !lignes.some((l) => l.Code === treizieme.CODE)) {
         const t = treizieme.calculer(cfgTreiz, { lignes, salaireBase: Number(e.SalaireBase), dateEmbauche: e.DateEmbauche, annee: per.Annee });
         if (t.montant > 0) {
           lignes.push({ RubriqueId: rubTreiz.Id, Code: treizieme.CODE, Type: 'GAIN', ModeCalcul: 'AUTO',
-            Libelle: t.fraction < 1 ? `${rubTreiz.Libelle} (prorata ${String(Math.round(t.fraction * 1000) / 10).replace('.', ',')} % de l'année)` : rubTreiz.Libelle,
+            // le libellé dit de quoi le montant est fait : le bulletin s'explique de lui-même
+            Libelle: `${rubTreiz.Libelle} (${cfgTreiz.mode === 'FORFAIT' ? 'forfait' : t.parts.join(' + ')}${t.fraction < 1 ? ` ; prorata ${String(Math.round(t.fraction * 1000) / 10).replace('.', ',')} % de l'année` : ''})`,
             Imposable: rubTreiz.Imposable, SoumisCotisation: rubTreiz.SoumisCotisation, SoumisCfceTrimf: rubTreiz.SoumisCfceTrimf, PlafondExoneration: rubTreiz.PlafondExoneration,
             ProrataJours: false, Ordre: rubTreiz.Ordre, Montant: t.montant, Taux: null,
             BaseCalculee: t.fraction < 1 ? Math.round(t.montant / t.fraction) : null, TauxCalcule: t.fraction < 1 ? Math.round(t.fraction * 1000) / 10 : null });

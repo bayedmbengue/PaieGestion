@@ -254,6 +254,7 @@ test('13ème mois en décembre : somme des rubriques cochées affectées à l\'a
   await repo.calculerPeriode(db, 1, null);
   // 150 000 + prime d'ancienneté 15 774 + logement 100 000 ; le transport n'est pas coché
   assert.equal(ligne13(db).g, 150000 + 15774 + 100000);
+  assert.equal(ligne13(db).l, "13ème mois (salaire de base + prime d'ancienneté + indemnité de logement)");
   assert.equal(db.inserted.bulletins[0].brut, 150000 + 15774 + 100000 + 26000 + 265774);
 });
 
@@ -271,13 +272,14 @@ test('13ème mois : un forfait affecté à l\'agent remplace le calcul', async (
   const l = db.inserted.lignes.filter((x) => /13ème mois/.test(x.l));
   assert.equal(l.length, 1);
   assert.equal(l[0].g, 90000);
+  assert.match(l[0].l, /montant propre à l'agent/);
 });
 
 test('13ème mois : forfait identique pour tous, au prorata pour une embauche en cours d\'année', async () => {
   const db = fake({ mois: 12, treiz: TREIZ({ TreiziemeMode: 'FORFAIT', TreiziemeMontant: 200000, TreiziemeProrata: true }), employe: { DateEmbauche: '2026-07-01' } });
   await repo.calculerPeriode(db, 1, null);
   assert.equal(ligne13(db).g, Math.round(200000 * 184 / 365));
-  assert.match(ligne13(db).l, /prorata 50,4 % de l'année/);
+  assert.match(ligne13(db).l, /13ème mois \(forfait ; prorata 50,4 % de l'année\)/);
 });
 
 test('13ème mois : paramètres contrôlés à l\'enregistrement', async () => {
