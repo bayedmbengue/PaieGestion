@@ -203,3 +203,13 @@ test('grille saisie par erreur : la plus récente se supprime et la précédente
   assert.ok(sqls.some(([s, p]) => /SET DateFin = NULL/.test(s) && p.id === 40));
   assert.ok(sqls.some(([s, p]) => /UPDATE paie\.Categorie SET SalaireMinimum/.test(s) && p.m === 159387.9));
 });
+
+test("paie : base « salaire de base » → prime calculée sur le salaire du contrat, sans grille", async () => {
+  const db2 = fake({ employe: { DateEmbauche: '2024-11-02', SalaireBase: 128500, Categorie: 'X' } });
+  const tx2 = db2.tx;
+  db2.tx = (fn) => tx2((run) => fn(async (sql, p) => (/FROM paie\.RegleConvention/.test(sql)
+    ? [{ Type: 'ANCIENNETE', Valeur: JSON.stringify({ ...SFD_2023, base: 'SALAIRE_BASE' }), DateDebut: '2026-11-01', Verifie: 0 }] : run(sql, p))));
+  const r = await repo.calculerPeriode(db2, 1, null);
+  assert.equal(ligneAnc(db2).g, 2570);          // 128 500 × 2 %
+  assert.deepEqual(r.avertissements, []);
+});

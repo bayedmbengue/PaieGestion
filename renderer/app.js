@@ -393,8 +393,8 @@ async function openEmploye(id) {
     <b>Prime d'ancienneté : calculée automatiquement</b>${pa ? ` (${esc(pa.convention)})` : ''}, aucun montant à saisir.<br>
     ${!pa ? "Elle sera calculée à chaque paie selon la catégorie du contrat et la date d'ancienneté (ou d'embauche)."
       : pa.taux <= 0 ? `${pa.annees} an(s) d'ancienneté au ${fmtDate(today())} : pas encore de prime (elle commence après 2 ans).`
-      : !(pa.base > 0) ? `<span style="color:#9A3412">${pa.annees} ans d'ancienneté (${String(pa.taux).replace('.', ',')} %), mais ${pa.categorie ? `la catégorie « ${esc(pa.categorie)} » n'est pas dans la grille` : "aucune catégorie n'est indiquée"} : la prime ne sera pas calculée. Choisissez une catégorie de la grille ci-dessus.</span>`
-      : `${pa.annees} ans d'ancienneté au ${fmtDate(today())} → ${String(pa.taux).replace('.', ',')} % × ${fmt(pa.base)} (salaire de la grille, catégorie ${esc(pa.categorie)}) = <b>${fmt(pa.montant)} FCFA par mois</b>.`}
+      : !(pa.base > 0) && !pa.baseSalaire ? `<span style="color:#9A3412">${pa.annees} ans d'ancienneté (${String(pa.taux).replace('.', ',')} %), mais ${pa.categorie ? `la catégorie « ${esc(pa.categorie)} » n'est pas dans la grille` : "aucune catégorie n'est indiquée"} : la prime ne sera pas calculée. Choisissez une catégorie de la grille ci-dessus.</span>`
+      : `${pa.annees} ans d'ancienneté au ${fmtDate(today())} → ${String(pa.taux).replace('.', ',')} % × ${fmt(pa.base)} (${pa.baseSalaire ? 'salaire de base' : `salaire de la grille, catégorie ${esc(pa.categorie)}`}) = <b>${fmt(pa.montant)} FCFA par mois</b>.`}
   </div>`;
   let primes = (e.primes || []).map((p) => ({
     Id: p.Id || null, RubriqueId: p.RubriqueId, Code: p.Code || '', Libelle: p.Libelle, Type: p.Type || 'GAIN', ModeCalcul: p.ModeCalcul || 'FIXE',
@@ -1231,9 +1231,12 @@ async function tabConvention() {
     openModal({ title: `Nouvelle version — ${d.types[type]}`, wide: true,
       body: `<p class="muted">La version en vigueur s'arrêtera la veille de la date d'effet. Les mois déjà calculés ne sont pas modifiés. Format : JSON (reprenez la version actuelle et changez les valeurs).</p>
         <form id="rgf" class="grid two">${inp("Date d'effet *", 'dateDebut', '', 'date', 'required')}${inp('Source (texte, avenant, article)', 'source', '')}
+        ${type === 'ANCIENNETE' ? sel('Base de calcul de la prime', 'base', [['GRILLE', 'Salaire de la grille de la catégorie (minimum conventionnel)'], ['SALAIRE_BASE', "Salaire de base de l'employé (contrat)"]], (r && r.Valeur.base) || 'GRILLE', 'span2') : ''}
         <label class="f span2"><span>Règle</span><textarea name="valeur" rows="10" style="font-family:monospace;font-size:12px">${esc(JSON.stringify(r ? r.Valeur : {}, null, 2))}</textarea></label></form>`,
       buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => {
-        const f = formData($('#rgf')); await api('conv:regle', { type, ...f }); toast('Règle enregistrée (à vérifier).'); tabConvention(); return true; } }] });
+        const f = formData($('#rgf'));
+        if (type === 'ANCIENNETE') { let v; try { v = JSON.parse(f.valeur); } catch (err) { throw new Error('Règle illisible : vérifiez le texte.'); } v.base = f.base; f.valeur = JSON.stringify(v); delete f.base; }
+        await api('conv:regle', { type, ...f }); toast('Règle enregistrée (à vérifier).'); tabConvention(); return true; } }] });
   }; });
   if ($('#gnew')) $('#gnew').onclick = () => {
     const cur = new Map(grilleCourante.map((g) => [g.CategorieCode, g]));

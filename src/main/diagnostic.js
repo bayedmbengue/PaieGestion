@@ -80,6 +80,7 @@ async function executer(db) {
       WHERE e.Actif = 1 AND (k.Categorie IS NULL OR k.Categorie = N'' OR NOT EXISTS (SELECT 1 FROM paie.GrilleSalaire g JOIN paie.Convention v ON v.Id = g.ConventionId
         WHERE v.Code = @c AND g.CategorieCode = k.Categorie) AND NOT EXISTS (SELECT 1 FROM paie.Categorie x WHERE x.Code = k.Categorie AND x.SalaireMinimum > 0))`, { c: c.convention.Code });
     const msgs = [];
+    if (c.regles.ANCIENNETE && c.regles.ANCIENNETE.base === 'SALAIRE_BASE') sansCat.length = 0;   // base = salaire de l'employé : la catégorie n'intervient pas
     if (sansCat.length) msgs.push(`${sansCat.length} employé(s) sans catégorie de la grille (prime non calculée) : ${sansCat.slice(0, 4).map((x) => `${x.Nom} ${x.Prenom}`).join(', ')}${sansCat.length > 4 ? '…' : ''}`);
     if (manuels) msgs.push(`${manuels} employé(s) ont encore une prime d'ancienneté saisie à la main : elle est ignorée, retirez-la des rubriques affectées`);
     return msgs.length ? { etat: 'alerte', detail: msgs.join(' ; ') + '.' } : { etat: 'ok', detail: 'Tous les employés actifs ont une catégorie de la grille.' };

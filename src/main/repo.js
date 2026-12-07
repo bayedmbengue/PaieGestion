@@ -60,6 +60,10 @@ async function apercuPrimeAnc(db, e, categorie) {
     const annees = convention.anneesCompletes(depuis, auj);
     const taux = convention.tauxAnciennete(c.regles.ANCIENNETE, annees);
     const cat = String(categorie || '').toUpperCase();
+    if (c.regles.ANCIENNETE.base === 'SALAIRE_BASE') {
+      const base = Number(e.SalaireBaseContrat) || 0;
+      return { convention: c.convention.Libelle, depuis, annees, taux, categorie: cat, base, baseSalaire: true, montant: Math.round(base * taux / 100) };
+    }
     const g = await convention.grille(q, c.convention.Id, auj);
     let base = g.get(cat) || 0;
     if (!base && cat) base = Number(((await db.query('SELECT SalaireMinimum FROM paie.Categorie WHERE Code = @c', { c: cat }))[0] || {}).SalaireMinimum) || 0;
@@ -85,7 +89,7 @@ async function getEmploye(db, id) {
   const contrats = await db.query(`SELECT c.Id, c.TypeContrat, c.DateDebut, c.DateFin, c.SalaireBase, c.Categorie, c.Echelon, c.Motif, c.DateSaisie, u.NomComplet AS SaisiPar
     FROM paie.Contrat c LEFT JOIN paie.Utilisateur u ON u.Id = c.UtilisateurId
     WHERE c.EmployeId = @id AND c.EstActif = 1 ORDER BY c.DateDebut DESC, c.Id DESC`, { id });
-  const primeAnciennete = await apercuPrimeAnc(db, e, k.Categorie);
+  const primeAnciennete = await apercuPrimeAnc(db, { ...e, SalaireBaseContrat: k.SalaireBase }, k.Categorie);
   return { ...e, TypeContrat: k.TypeContrat || 'CDI', SalaireBase: k.SalaireBase || 0, Categorie: k.Categorie || '', Echelon: k.Echelon || '', primes, contrats, primeAnciennete };
 }
 
