@@ -65,7 +65,7 @@ const params = [['IPRES_RG_SAL', 5.6], ['IPRES_RG_PAT', 8.4], ['IPRES_RG_PLAFOND
   .concat(REDUCTION_FAMILLE.flatMap(([n, t, mi, ma]) => [{ Code: `RED_FAM_${n}_TAUX`, Valeur: t }, { Code: `RED_FAM_${n}_MIN`, Valeur: mi }, { Code: `RED_FAM_${n}_MAX`, Valeur: ma }]));
 const RUB = ['SALBASE', 'PRIME_ANC', 'IPRES_RG_SAL', 'IPRES_RCC_SAL', 'IPM_SAL', 'IR', 'TRIMF', 'IPRES_RG_PAT', 'IPRES_RCC_PAT', 'IPM_PAT', 'CSS_PF_PAT', 'CSS_ATMP_PAT', 'CFCE_PAT'];
 
-function fake({ auto = true, employe = {}, manuelle = false, grille = [['SFD-V.2', 121335.9]], mois = 11, treiz = null, affectees = [] } = {}) {
+function fake({ auto = true, employe = {}, manuelle = false, grille = [['SFD-V.2', 121335.9]], mois = 11, treiz = null, affectees = [], exclus = null } = {}) {
   const inserted = { bulletins: [], lignes: [] };
   const run = async (sql, p) => {
     if (/FROM paie\.Conge c/.test(sql)) return [];
@@ -74,6 +74,7 @@ function fake({ auto = true, employe = {}, manuelle = false, grille = [['SFD-V.2
     if (/FROM paie\.CumulAnterieur WHERE/.test(sql)) return [];
     if (/FROM paie\.PeriodePaie WHERE Cloturee = 0/.test(sql)) return [];
     if (/FROM paie\.PeriodePaie WHERE Id/.test(sql)) return [{ Id: 1, Annee: 2026, Mois: mois, Cloturee: false }];
+    if (/FROM paie\.ExclusionPaie/.test(sql)) { if (!exclus) throw new Error('Requête inattendue : migration 13 absente'); return exclus.map((EmployeId) => ({ EmployeId })); }
     if (/SELECT TreiziemeActif/.test(sql)) { if (!treiz) throw new Error('Requête inattendue : migration 12 absente'); return [treiz]; }
     if (/FROM paie\.Rubrique WHERE Code = N'TREIZIEME'/.test(sql)) return [{ Id: 50, Code: 'TREIZIEME', Libelle: '13ème mois', Imposable: true, SoumisCotisation: true, SoumisCfceTrimf: true, PlafondExoneration: null, Ordre: 65 }];
     if (/FROM paie\.ParametreLegal/.test(sql)) return params;
@@ -296,4 +297,40 @@ test('13ème mois : libellé trop long résumé (colonne de 100 caractères)', a
   await repo.calculerPeriode(db, 1, null);
   assert.equal(ligne13(db).l, '13ème mois (5 rubriques)');
   assert.ok(db.inserted.lignes.every((x) => String(x.l).length <= 100));
+});
+
+
+// ───────── Employés exclus d'un mois de paie
+test("paie : un employé exclu du mois n'a pas de bulletin (et l'ancien est supprimé)", async () => {
+  const db = fake({ exclus: [7] });
+  const r = await repo.calculerPeriode(db, 1, null);
+  assert.equal(r.count, 0);
+  assert.equal(db.inserted.bulletins.length, 0);
+  await assert.rejects(repo.calculerPeriode(fake({ exclus: [7] }), 1, null, [7]), /exclus de ce mois/);
+  const db2 = fake({ exclus: [99] });   // un autre agent exclu : celui-ci est payé normalement
+  assert.equal((await repo.calculerPeriode(db2, 1, null)).count, 1);
+});
+
+test('exclusions : motif obligatoire, période ouverte, bulletin supprimé, réintégration', async () => {
+  const X = require('../src/main/exclusions');
+  const sqls = [];
+  const db = {
+    async query(sql, p) {
+      sqls.push(sql.replace(/\s+/g, ' ').trim());
+      if (/SELECT Cloturee FROM paie\.PeriodePaie WHERE Id=@id/.test(sql)) return [{ Cloturee: p.id === 2 }];
+      if (/FROM paie\.PeriodePaie WHERE Cloturee = 0/.test(sql)) return [{ Id: 1, Annee: 2026, Mois: 12 }];
+      return [];
+    },
+    async tx(fn) { return fn(async (sql, p) => { sqls.push(sql.replace(/\s+/g, ' ').trim()); if (/SELECT Id FROM paie\.ExclusionPaie/.test(sql)) return p.e === 8 ? [{ Id: 1 }] : []; return []; }); },
+  };
+  await assert.rejects(X.exclure(db, { periodeId: 1, employeIds: [7], motif: ' ' }, null), /motif/);
+  await assert.rejects(X.exclure(db, { periodeId: 1, employeIds: [], motif: 'x' }, null), /au moins un employé/);
+  await assert.rejects(X.exclure(db, { periodeId: 2, employeIds: [7], motif: 'Suspension' }, null), /clôturée/);
+  const r = await X.exclure(db, { periodeId: 1, employeIds: [7, 8, 7], motif: 'Suspension du contrat' }, null);
+  assert.equal(r.exclus, 1);   // 8 déjà exclu, 7 en double
+  assert.ok(sqls.some((x) => /^INSERT INTO paie\.ExclusionPaie/.test(x)));
+  assert.ok(sqls.some((x) => /^DELETE FROM paie\.BulletinPaie WHERE PeriodeId = @p AND EmployeId = @e/.test(x)));
+  await X.reintegrer(db, { periodeId: 1, employeId: 7 }, null);
+  assert.ok(sqls.some((x) => /^DELETE FROM paie\.ExclusionPaie/.test(x)));
+  assert.deepEqual(await X.lister(async () => { throw new Error("Invalid object name 'paie.ExclusionPaie'."); }, 1), []);
 });

@@ -60,6 +60,7 @@ const MIGRATION09 = path.join(__dirname, '..', '..', 'sql', 'migration_09.sql');
 const MIGRATION10 = path.join(__dirname, '..', '..', 'sql', 'migration_10.sql');
 const MIGRATION11 = path.join(__dirname, '..', '..', 'sql', 'migration_11.sql');
 const MIGRATION12 = path.join(__dirname, '..', '..', 'sql', 'migration_12.sql');
+const MIGRATION13 = path.join(__dirname, '..', '..', 'sql', 'migration_13.sql');
 
 /** Crée les tables/colonnes des congés, catégories et comptabilité si elles manquent (nécessite le droit de créer des tables). */
 async function ensureMigration02(db) {
@@ -224,6 +225,21 @@ async function ensureMigration12(db) {
   }
 }
 
+/** État de la migration 13 (employés exclus d'un mois de paie). */
+async function migration13Ok(db) {
+  return (await db.query(`SELECT OBJECT_ID(N'paie.ExclusionPaie', N'U') AS t`))[0].t != null;
+}
+
+async function ensureMigration13(db) {
+  if (await migration13Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION13, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (exclusion d'un mois de paie). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_13.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
 async function ensureMigration05(db) {
   const r = (await db.query(`SELECT COL_LENGTH(N'paie.Rubrique', N'BaseRetenue') AS a, COL_LENGTH(N'paie.Rubrique', N'Echelonne') AS b,
     COL_LENGTH(N'paie.EmployeRubrique', N'MontantPret') AS c, COL_LENGTH(N'paie.EmployeRubrique', N'DureeMois') AS d`))[0];
@@ -352,6 +368,7 @@ WHERE b.DateFin IS NULL AND b.Verifie = 0;
   await ensureMigration10(db);
   await ensureMigration11(db);
   await ensureMigration12(db);
+  await ensureMigration13(db);
 }
 
-module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, ensureMigration09, migration09Ok, MIGRATION09, ensureMigration10, migration10Ok, MIGRATION10, ensureMigration11, migration11Ok, MIGRATION11, ensureMigration12, migration12Ok, MIGRATION12, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };
+module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, ensureMigration09, migration09Ok, MIGRATION09, ensureMigration10, migration10Ok, MIGRATION10, ensureMigration11, migration11Ok, MIGRATION11, ensureMigration12, migration12Ok, MIGRATION12, ensureMigration13, migration13Ok, MIGRATION13, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };

@@ -528,6 +528,10 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.6.0', 'Décembre 2026', [
+    "Paie mensuelle > « Exclus du mois… » (ou « Exclure » sur la ligne d'un agent) : un employé exclu ne perçoit pas de salaire ce mois-là, aucun bulletin n'est calculé ; motif obligatoire, réintégration possible.",
+    "Import du tableau des montants : plus d'erreur « affectation active existe déjà » ; chaque changement enregistré d'un seul tenant.",
+  ]],
   ['1.5.0', 'Décembre 2026', [
     "Rubriques de paie > « Montants par agent » : tableau agents × rubriques, modifiable directement (case vidée = rubrique retirée), avec date d'effet ; les mois antérieurs gardent les anciens montants.",
     "« Exporter vers Excel » : le tableau pré-rempli avec les montants actuels ; modifiez-le dans Excel puis « Importer » : seuls les montants qui changent sont appliqués.",
@@ -719,8 +723,9 @@ async function pagePaie() {
   $('#page').innerHTML = `<div class="bar"><h2>Paie mensuelle</h2>
     <select id="mois">${MOIS.map((m, i) => `<option value="${i + 1}" ${i + 1 === state.mois ? 'selected' : ''}>${m}</option>`).join('')}</select>
     <input id="annee" type="number" value="${state.annee}" min="2000" max="2100"><span id="statut"></span><span class="sp"></span>
-    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
+    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="exclus">Exclus du mois…</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
     <button id="acomptes">Acomptes</button>${can('export') ? '<button id="pdf">Bulletins PDF</button><button id="csv">Journal CSV</button>' : ''}</div>
+    <div id="exclban"></div>
     <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th class="n">Brut</th><th class="n">Cotis. sal.</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Autres ret.</th><th class="n">Net à payer</th><th class="n">Charges pat.</th><th class="n">Coût employeur</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
   void yearOpts;
   $('#mois').onchange = () => { state.mois = Number($('#mois').value); guard(loadPaie)(); };
@@ -730,6 +735,7 @@ async function pagePaie() {
     try { await lancerCalcul(null); } finally { btn.disabled = false; btn.textContent = 'Calculer la paie'; }
   });
   if ($('#calcsel')) $('#calcsel').onclick = guard(openCalculChoix);
+  if ($('#exclus')) $('#exclus').onclick = guard(() => openExclusions());
   if ($('#close')) $('#close').onclick = guard(async () => {
     if (!state.periode) return toast("Rien à clôturer : calculez d'abord la paie.", 'warn');
     if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.`, 'Clôturer', 'd'))) return;
@@ -802,6 +808,43 @@ async function openCalculChoix() {
     } });
 }
 
+/** Employés exclus du mois ouvert : liste, réintégration, et exclusion (avec motif) d'un ou plusieurs agents. */
+async function openExclusions(preselection = []) {
+  const per = state.periode;
+  if (!per) throw new Error('Ouvrez la période avant d\'exclure des employés.');
+  const [emps, exclus, journal] = await Promise.all([api('emp:list'), api('excl:list', per.Id), api('paie:journal', per.Id)]);
+  const ex = new Set(exclus.map((x) => x.EmployeId)); const faits = new Set(journal.map((b) => b.EmployeId));
+  const candidats = emps.filter((e) => !ex.has(e.Id));
+  openModal({ title: `Employés exclus de ${MOIS[per.Mois - 1]} ${per.Annee}`, wide: true,
+    body: `<p class="muted" style="margin-top:0">Un employé exclu ne perçoit pas de salaire ce mois-ci : aucun bulletin n'est calculé pour lui (suspension du contrat, congé sans solde, mise à disposition…). Il reste actif et revient automatiquement le mois suivant.</p>
+      <h4 style="margin:6px 0">Exclus ce mois (${exclus.length})</h4>
+      ${exclus.length ? `<table class="mini"><tbody>${exclus.map((x) => `<tr><td><b>${esc(x.Nom)}</b> ${esc(x.Prenom)} <span class="muted">${esc(x.Matricule)}</span></td><td>${esc(x.Motif)}</td>
+        <td class="muted">${x.Par ? `par ${esc(x.Par)}` : ''}</td><td class="n"><button type="button" class="s" data-rein="${x.EmployeId}">Réintégrer</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Aucun.</p>'}
+      <h4 style="margin:14px 0 6px">Exclure des employés de ce mois</h4>
+      <div class="inline" style="margin-bottom:8px"><input id="ex_q" placeholder="Rechercher (nom, matricule)…" style="flex:1"></div>
+      <div class="tw" style="max-height:34vh"><table><tbody>
+      ${candidats.map((e) => `<tr data-q="${esc(`${e.Matricule} ${e.Nom} ${e.Prenom}`.toLowerCase())}"><td style="width:34px"><input type="checkbox" class="exc" value="${e.Id}" ${preselection.includes(e.Id) ? 'checked' : ''}></td>
+        <td>${esc(e.Matricule)}</td><td><b>${esc(e.Nom)}</b> ${esc(e.Prenom)}</td><td>${faits.has(e.Id) ? '<span class="muted">bulletin calculé : il sera supprimé</span>' : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="grid two" style="margin-top:10px">${inp('Motif *', 'ex_motif', '', 'text', 'maxlength="200" placeholder="Ex. suspension du contrat, congé sans solde"')}</div>`,
+    buttons: [{ label: 'Fermer', onClick: () => true }, { label: 'Exclure les employés cochés', cls: 'd', onClick: async () => {
+      const ids = [...document.querySelectorAll('.exc:checked')].map((c) => Number(c.value));
+      if (!ids.length) { toast('Cochez au moins un employé.', 'warn'); return false; }
+      const motif = $('[name=ex_motif]').value.trim();
+      if (!motif) { toast('Indiquez le motif.', 'warn'); return false; }
+      const r = await api('excl:add', { periodeId: per.Id, employeIds: ids, motif });
+      toast(`${r.exclus} employé(s) exclu(s) de ${MOIS[per.Mois - 1]} : aucun bulletin ne sera calculé pour eux ce mois-ci.`);
+      await loadPaie(); return true; } }],
+    onOpen: (root) => {
+      $('#ex_q', root).oninput = (ev) => { const q = ev.target.value.trim().toLowerCase(); root.querySelectorAll('tr[data-q]').forEach((tr) => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; }); };
+      root.querySelectorAll('[data-rein]').forEach((b) => { b.onclick = guard(async () => {
+        await api('excl:remove', { periodeId: per.Id, employeId: Number(b.dataset.rein) });
+        toast("Employé réintégré : cliquez sur « Recalculer » ou « Calculer pour… » pour établir son bulletin.");
+        closeModal(); await loadPaie(); await openExclusions();
+      }); });
+    } });
+}
+
 async function loadPaie() {
   state.periode = await api('per:get', state.annee, state.mois);
   state.travail = await api('per:ouverte');
@@ -820,19 +863,25 @@ async function loadPaie() {
   else badge = `<span class="badge">En attente — clôturez d'abord ${esc(state.travail ? nom(state.travail) : '')}</span>`;
   $('#statut').innerHTML = badge;
   const show = (id, v) => { const b = $(id); if (b) { b.hidden = !v; b.style.display = v ? '' : 'none'; } };
-  show('#calc', estTravail); show('#calcsel', estTravail); show('#close', estTravail); show('#cumuls', estTravail);
+  show('#calc', estTravail); show('#calcsel', estTravail); show('#exclus', estTravail); show('#close', estTravail); show('#cumuls', estTravail);
   show('#ouvrir', !state.periode && !state.travail);
   show('#aller', !!state.travail && !estTravail);
   show('#rouvrir', !!(state.periode && state.periode.Cloturee && !state.travail && can('admin')));
+  // Employés exclus du mois : rappelés au-dessus du journal
+  const exclus = state.periode ? await api('excl:list', state.periode.Id).catch(() => []) : [];
+  $('#exclban').innerHTML = exclus.length ? `<div class="banner" style="margin:0 0 8px"><b>${exclus.length} employé(s) exclu(s) de ce mois</b> (pas de salaire, pas de bulletin) :
+    ${exclus.map((x) => `${esc(x.Nom)} ${esc(x.Prenom)} <span class="muted">(${esc(x.Motif)})</span>`).join(' · ')}${estTravail && can('paie') ? ' — <a href="#" id="exclgo">gérer</a>' : ''}</div>` : '';
+  if ($('#exclgo')) $('#exclgo').onclick = (ev) => { ev.preventDefault(); guard(openExclusions)(); };
   const sum = (k) => rows.reduce((s, r) => s + Number(r[k]), 0);
   $('#tb').innerHTML = rows.length
     ? rows.map((r) => `<tr><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td><td class="n">${fmt(r.Brut)}</td><td class="n">${fmt(r.TotalCotisSalariales)}</td>
         <td class="n">${fmt(r.ImpotRevenu)}</td><td class="n">${fmt(r.TRIMF)}</td><td class="n">${fmt(r.AutresRetenues)}</td><td class="n"><b>${fmt(r.Net)}</b></td>
         <td class="n">${fmt(r.TotalCotisPatronales)}</td><td class="n">${fmt(r.CoutEmployeur)}</td>
-        <td class="n"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}${estTravail && can('paie') ? ` <button class="s" data-recalc="${r.EmployeId}" title="Recalculer seulement ce bulletin">Recalculer</button>` : ''}</td></tr>`).join('')
+        <td class="n"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}${estTravail && can('paie') ? ` <button class="s" data-recalc="${r.EmployeId}" title="Recalculer seulement ce bulletin">Recalculer</button> <button class="s" data-excl="${r.EmployeId}" title="Pas de salaire ce mois-ci : le bulletin est supprimé">Exclure</button>` : ''}</td></tr>`).join('')
       + `<tr class="tot"><td colspan="3">Total (${rows.length})</td><td class="n">${fmt(sum('Brut'))}</td><td class="n">${fmt(sum('TotalCotisSalariales'))}</td><td class="n">${fmt(sum('ImpotRevenu'))}</td><td class="n">${fmt(sum('TRIMF'))}</td><td class="n">${fmt(sum('AutresRetenues'))}</td><td class="n">${fmt(sum('Net'))}</td><td class="n">${fmt(sum('TotalCotisPatronales'))}</td><td class="n">${fmt(sum('CoutEmployeur'))}</td><td></td></tr>`
     : `<tr><td colspan="12" class="empty">Aucun bulletin pour ${MOIS[state.mois - 1]} ${state.annee}.${can('paie') ? ' Cliquez sur « Calculer la paie ».' : ''}</td></tr>`;
   document.querySelectorAll('[data-det]').forEach((b) => { b.onclick = guard(() => openDetail(Number(b.dataset.det))); });
+  document.querySelectorAll('[data-excl]').forEach((b) => { b.onclick = guard(() => openExclusions([Number(b.dataset.excl)])); });
   document.querySelectorAll('[data-recalc]').forEach((b) => { b.onclick = guard(async () => { b.disabled = true; b.textContent = 'Calcul…'; try { await lancerCalcul([Number(b.dataset.recalc)]); } finally { b.disabled = false; } }); });
   document.querySelectorAll('[data-pdf]').forEach((b) => { b.onclick = guard(async () => { const r = await api('paie:pdf', state.periode.Id, Number(b.dataset.pdf)); if (r.saved) toast('PDF enregistré.'); }); });
 }

@@ -726,6 +726,15 @@ async function calculerPeriode(db, periodeId, user, employeIds) {
       CROSS APPLY (SELECT TOP 1 SalaireBase, HeuresMensuelles, Categorie FROM paie.Contrat c WHERE c.EmployeId = e.Id AND c.EstActif = 1
                    AND c.DateDebut <= @fin AND (c.DateFin IS NULL OR c.DateFin >= @debut) ORDER BY c.DateDebut DESC) k
       WHERE e.Actif = 1 AND e.DateEmbauche <= @fin AND (e.DateSortie IS NULL OR e.DateSortie >= @debut)`, { debut, fin });
+    // Employés exclus de ce mois de paie : pas de salaire, pas de bulletin
+    let exclus = [];
+    try { exclus = (await run('SELECT EmployeId FROM paie.ExclusionPaie WHERE PeriodeId = @p', { p: periodeId })).map((x) => Number(x.EmployeId)); } catch (err) { exclus = []; }
+    if (exclus.length) {
+      const ex = new Set(exclus);
+      for (const id of ex) await run('DELETE FROM paie.BulletinPaie WHERE EmployeId=@id AND PeriodeId=@per', { id, per: periodeId });
+      if (choix && [...choix].every((id) => ex.has(id))) throw new Error("Les employés choisis sont exclus de ce mois de paie : réintégrez-les d'abord (Paie mensuelle > Exclus du mois).");
+      employes = employes.filter((e) => !ex.has(Number(e.Id)));
+    }
     if (choix) {
       employes = employes.filter((e) => choix.has(Number(e.Id)));
       if (!employes.length) throw new Error("Aucun des employés choisis n'est à payer ce mois-ci (inactif, sans contrat en cours, ou entré/sorti hors du mois).");
@@ -1314,7 +1323,7 @@ module.exports = {
   listEmployes, getEmploye, saveEmploye, deactivateEmploye, listRubriquesSaisie,
   listRubriques, saveRubrique, listEmployeRubriques, saveEmployeRubrique, closeEmployeRubrique, deleteEmployeRubrique,
   listCategories, saveCategorie, listTypesConge, saveTypeConge, listConges, saveConge, setStatutConge, deleteConge, soldesAt, setSoldeInitial,
-  listPlan, savePlanCompte, listComptesRubriques, saveCompteRubrique, listParamsCompta, saveParamCompta, ecrituresPeriode, reversementsPeriode, virementsPeriode, getOrCreatePeriode, findPeriode, cloturerPeriode, listVariables, saveVariable, deleteVariable, periodeOuverte, rouvrirPeriode, listPresences, savePresence, deletePresence, listCumuls, saveCumul, deleteCumul, importCumuls,
+  listPlan, savePlanCompte, listComptesRubriques, saveCompteRubrique, listParamsCompta, saveParamCompta, ecrituresPeriode, reversementsPeriode, virementsPeriode, getOrCreatePeriode, findPeriode, cloturerPeriode, listVariables, saveVariable, deleteVariable, periodeOuverte, assertOuverte, rouvrirPeriode, listPresences, savePresence, deletePresence, listCumuls, saveCumul, deleteCumul, importCumuls,
   calculerPeriode, journal, getBulletins, unverifiedCount, loadParams, frDate,
   listParams, saveRow, deleteRow, getEntreprise, saveEntreprise,
   ROLES, needsAdmin, listUsers, createUser, setUserActive, resetPassword, changePassword, connexionBloquee, debloquerUtilisateur, listAudit,

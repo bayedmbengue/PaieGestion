@@ -149,3 +149,7 @@ Rubriques de paie > **Montants par agent** : un agent par ligne, une rubrique pa
 - Modification directe dans le tableau, avec une **date d'effet** (par défaut le 1er jour de la période ouverte). Une affectation commencée avant est clôturée la veille et une nouvelle commence à la date d'effet : l'historique est conservé. Case vidée = rubrique retirée.
 - **Exporter vers Excel** : fichier CSV pré-rempli avec les montants en vigueur. On le modifie dans Excel puis **Importer** : case vide = inchangé, 0 = retirer ; seuls les montants qui changent sont listés et appliqués.
 - Rubriques en heures et prêts échelonnés : hors tableau (variables du mois, affectations).
+
+## 16. Version 1.6.0 : employés exclus d'un mois de paie
+
+Migration `sql/migration_13.sql` (appliquée au démarrage). Paie mensuelle > **Exclus du mois…** : un ou plusieurs employés, avec un motif (suspension du contrat, congé sans solde…), ne perçoivent pas de salaire ce mois-là ; aucun bulletin n'est calculé et un bulletin déjà calculé est supprimé. L'employé reste actif et revient le mois suivant. « Réintégrer » annule l'exclusion (puis « Recalculer »). Seule la période ouverte se modifie ; l'IR en cumul tient compte de ce mois sans revenu.
