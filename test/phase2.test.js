@@ -338,3 +338,19 @@ test("import des rubriques affectées : enregistrement réel des lignes valides 
   assert.deepEqual([inserts[0].r, inserts[0].m, inserts[0].debut, inserts[0].fin], [4, 100000, '2027-01-01', '2027-12-31']);
   assert.deepEqual([inserts[1].mp, inserts[1].dm, inserts[1].m, inserts[1].fin], [300000, 10, 30000, '2027-10-31']);
 });
+
+test("import des employés : catégorie et classe écrites en clair (« Catégorie 3 », « Classe VII ») reconnues", () => {
+  const refs = {
+    categories: [{ Code: 'SFD-VII.3', Libelle: 'SFD Classe VII cat. 3 — Cadres dirigeants' }, { Code: 'SFD-III.1', Libelle: 'SFD Classe III cat. 1' }, { Code: 'C2', Libelle: 'Agent de maîtrise' }],
+    classes: [{ Code: 'B', Libelle: 'Classe B' }],
+  };
+  const base = { matricule: 'M5', nom: 'Ndia', prenom: 'Abdo', datedembauche: '2025-01-06', salairedebase: '190000' };
+  const l = (cat, cl) => importation.ligneEmploye({ ...base, categorie: cat, classe: cl }, refs);
+  let r = l('Catégorie 3', 'Classe VII');
+  assert.deepEqual([r.d.Categorie, r.d.Echelon, r.erreurs], ['SFD-VII.3', '', []]);
+  r = l('3', '7'); assert.equal(r.d.Categorie, 'SFD-VII.3');               // classe en chiffres
+  r = l('agent de maîtrise', 'classe b'); assert.deepEqual([r.d.Categorie, r.d.Echelon, r.erreurs], ['C2', 'B', []]);   // libellé, classe en clair
+  r = l('sfd-iii.1', ''); assert.deepEqual([r.d.Categorie, r.erreurs], ['SFD-III.1', []]);
+  r = l('Catégorie 9', 'Classe VII'); assert.match(r.erreurs.join(), /Catégorie inconnue « Catégorie 9 » \(classe « Classe VII »\).*SFD-VII\.3/);
+  r = l('', 'Classe Z'); assert.match(r.erreurs.join(), /Classe inconnue « Classe Z »/);
+});

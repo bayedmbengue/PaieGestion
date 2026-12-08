@@ -42,6 +42,32 @@ function colonnesManquantes(colonnes, defs) {
   return defs.filter((d) => d[3] && ![T.cle(d[1]), T.cle(d[0]), ...d[2]].some((c) => presentes.has(c))).map((d) => d[1]);
 }
 
+/** Référentiel (catégories ou classes) sous forme [{ Code, Libelle }] ; accepte aussi un Set de codes. */
+function listeRef(r) {
+  if (!r) return [];
+  if (r instanceof Set) return [...r].map((Code) => ({ Code, Libelle: '' }));
+  return r.map((x) => ({ Code: String(x.Code), Libelle: String(x.Libelle || '') }));
+}
+const ROMAINS = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+/** « Catégorie 3 » → « 3 », « Classe VII » → « vii », « cat. 2 » → « 2 ». */
+const sansPrefixe = (v) => T.cle(v).replace(/^(categorieprofessionnelle|classeprofessionnelle|categorie|classe|cat|cl)/, '');
+/** Code du référentiel correspondant à une saisie (code, libellé, ou valeur sans « Catégorie »/« Classe »). */
+function resoudreRef(v, liste) {
+  const k = T.cle(v); const s = sansPrefixe(v);
+  const r = liste.find((x) => T.cle(x.Code) === k) || liste.find((x) => x.Libelle && T.cle(x.Libelle) === k)
+    || (s && liste.find((x) => T.cle(x.Code) === s || sansPrefixe(x.Code) === s || (x.Libelle && sansPrefixe(x.Libelle) === s)));
+  return r ? r.Code.toUpperCase() : null;
+}
+/** Classe + catégorie → code de grille « XXX-VII.3 » s'il existe. */
+function codeGrille(classe, categorie, cats) {
+  let c = sansPrefixe(classe).toUpperCase();
+  if (/^\d+$/.test(c)) c = ROMAINS[Number(c)] || c;
+  const n = sansPrefixe(categorie);
+  if (!/^[IVX]+$/.test(c) || !/^\d+$/.test(n)) return null;
+  const r = cats.find((x) => new RegExp(`-${c}\\.${Number(n)}$`, 'i').test(x.Code));
+  return r ? r.Code.toUpperCase() : null;
+}
+
 /** Convertit une ligne en employé à enregistrer ; renvoie { d, erreurs }. */
 function ligneEmploye(l, refs) {
   const erreurs = [];
@@ -68,10 +94,16 @@ function ligneEmploye(l, refs) {
   if (d.SalaireBase != null && !(d.SalaireBase > 0)) erreurs.push('Salaire de base : doit être supérieur à 0');
   d.NombreEnfants = d.NombreEnfants == null ? 0 : Math.trunc(d.NombreEnfants);
   if (d.NombreParts == null) d.NombreParts = calcParts({ situation: d.SituationFamiliale, enfants: d.NombreEnfants, conjointTravaille: d.ConjointTravaille });
-  if (d.Categorie && !refs.categories.has(d.Categorie.toUpperCase())) erreurs.push(`Catégorie inconnue « ${d.Categorie} » (Paramètres > Catégories)`);
-  else if (d.Categorie) d.Categorie = d.Categorie.toUpperCase();
-  if (d.Echelon && !refs.classes.has(d.Echelon.toUpperCase())) erreurs.push(`Classe inconnue « ${d.Echelon} » (Paramètres > Classes professionnelles)`);
-  else if (d.Echelon) d.Echelon = d.Echelon.toUpperCase();
+  // Catégorie et classe : par code, par libellé, ou écrites en clair (« Catégorie 3 », « Classe VII ») ;
+  // une classe + une catégorie de la grille de convention (ex. SFD-VII.3) sont reconnues ensemble.
+  const cats = listeRef(refs.categories); const cls = listeRef(refs.classes);
+  const combine = d.Categorie && d.Echelon ? codeGrille(d.Echelon, d.Categorie, cats) : null;
+  const cat = d.Categorie ? combine || resoudreRef(d.Categorie, cats) : null;
+  const cl = d.Echelon ? resoudreRef(d.Echelon, cls) : null;
+  if (d.Categorie && !cat) erreurs.push(`Catégorie inconnue « ${d.Categorie} »${d.Echelon ? ` (classe « ${d.Echelon} »)` : ''} : indiquez un code ou un libellé de Paramètres > Catégories${cats.some((c) => /-[IVX]+\.\d+$/i.test(c.Code)) ? ', par exemple SFD-VII.3' : ''}`);
+  else if (cat) d.Categorie = cat;
+  if (d.Echelon && !cl && !combine) erreurs.push(`Classe inconnue « ${d.Echelon} » (Paramètres > Classes professionnelles)`);
+  d.Echelon = cl || '';
   return { d, erreurs };
 }
 
@@ -79,7 +111,7 @@ async function analyserEmployes(db, lu) {
   const manque = colonnesManquantes(lu.colonnes, COLS_EMPLOYES);
   if (manque.length) throw new Error(`Colonnes obligatoires absentes : ${manque.join(', ')}. Téléchargez le modèle pour voir les en-têtes attendus.`);
   const cats = await repo.listCategories(db);
-  const refs = { categories: new Set(cats.categories.map((c) => String(c.Code).toUpperCase())), classes: new Set(cats.classes.map((c) => String(c.Code).toUpperCase())) };
+  const refs = { categories: cats.categories.filter((c) => c.Actif !== false && c.Actif !== 0), classes: cats.classes.filter((c) => c.Actif !== false && c.Actif !== 0) };
   const existants = new Set((await db.query('SELECT Matricule FROM paie.Employe')).map((r) => String(r.Matricule).toUpperCase()));
   const vus = new Set();
   return lu.lignes.map((l) => {
@@ -297,4 +329,4 @@ function colonnes(type) {
   return defs.map((d) => ({ entete: d[1], obligatoire: !!d[3] }));
 }
 
-module.exports = { colonnes, analyser, importer, TYPES, COLS_EMPLOYES, COLS_VARIABLES, COLS_AFFECTATIONS, ligneEmploye, enPeriode };
+module.exports = { resoudreRef, codeGrille, colonnes, analyser, importer, TYPES, COLS_EMPLOYES, COLS_VARIABLES, COLS_AFFECTATIONS, ligneEmploye, enPeriode };
