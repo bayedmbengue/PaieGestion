@@ -25,8 +25,11 @@ function base(affectations = []) {
       if (/FROM paie\.Employe e/.test(sql)) return [{ Id: 7, Matricule: 'M1', Nom: 'DIOP', Prenom: 'Awa' }, { Id: 8, Matricule: 'M2', Nom: 'FALL', Prenom: 'Modou' }];
       if (/FROM paie\.PeriodePaie/.test(sql)) return [{ Id: 1, Annee: 2027, Mois: 1, Cloturee: false }];
       if (/FROM paie\.Entreprise/.test(sql)) return [];
-      if (/FROM paie\.EmployeRubrique WHERE Actif = 1 AND DateDebut <= @d/.test(sql)) {
-        return er.filter((a) => a.Actif && a.DateDebut <= p.d && (!a.DateFin || a.DateFin >= p.d)).sort((a, b) => (a.DateDebut < b.DateDebut ? -1 : 1));
+      if (/FROM paie\.EmployeRubrique WHERE Actif = 1 AND DateDebut <= CAST\(@f AS DATE\)/.test(sql)) {
+        return er.filter((a) => a.Actif && a.DateDebut <= p.f && (!a.DateFin || a.DateFin >= p.d)).sort((a, b) => (a.DateDebut < b.DateDebut ? -1 : 1));
+      }
+      if (/WHERE EmployeId = @e AND RubriqueId = @r AND Actif = 1 AND \(DateFin IS NULL OR DateFin >= CAST\(@d AS DATE\)\)/.test(sql)) {
+        return er.filter((a) => a.EmployeId === p.e && a.RubriqueId === p.r && a.Actif && (!a.DateFin || a.DateFin >= p.d)).sort((a, b) => (a.DateDebut < b.DateDebut ? -1 : 1)).map((a) => ({ ...a }));
       }
       if (/SELECT TOP 1 Id FROM paie\.EmployeRubrique/.test(sql)) {
         return er.filter((a) => a.EmployeId === p.e && a.RubriqueId === p.r && a.Actif && a.DateDebut <= (p.fin || '9999-12-31') && (a.DateFin || '9999-12-31') >= p.debut && (p.id == null || a.Id !== p.id)).slice(0, 1);
@@ -38,6 +41,11 @@ function base(affectations = []) {
       if (/DELETE FROM paie\.EmployeRubrique/.test(sql)) { er.splice(er.findIndex((a) => a.Id === p.id), 1); return []; }
       if (/INSERT INTO paie\.JournalAudit/.test(sql)) return [];
       throw new Error('Requête inattendue : ' + sql.slice(0, 90));
+    },
+    // transaction : en cas d'erreur, la table revient à son état d'avant
+    async tx(fn) {
+      const avant = er.map((a) => ({ ...a }));
+      try { return await fn((t, x) => db.query(t, x)); } catch (e) { er.splice(0, er.length, ...avant); throw e; }
     },
   };
   return db;
@@ -85,15 +93,40 @@ test('tableau : retrait (clôture ou suppression), correction sur place, valeurs
   assert.equal(r.erreurs.length, 3);
   assert.equal(db.er.find((a) => a.Id === 1).DateFin, '2026-12-31');
   assert.equal(db.er.find((a) => a.Id === 2), undefined);
-  assert.deepEqual([db.er.find((a) => a.Id === 3).Montant, db.er.filter((a) => a.EmployeId === 8 && a.RubriqueId === 4).length], [55000, 1]);
+  assert.deepEqual(db.er.filter((a) => a.EmployeId === 8 && a.RubriqueId === 4).map((a) => [a.Montant, a.DateDebut, a.DateFin]), [[55000, '2027-01-01', null]]);
 });
 
-test("tableau : si la nouvelle valeur est refusée, l'ancienne affectation est rétablie", async () => {
-  const db = base([{ Id: 1, EmployeId: 7, RubriqueId: 4, Montant: 100000, DateDebut: '2026-01-01' },
-    { Id: 2, EmployeId: 7, RubriqueId: 4, Montant: 90000, DateDebut: '2027-03-01' }]);   // affectation future qui chevauche
+test("tableau : une affectation qui commence après la date d'effet (même mois ou plus tard) est remplacée, sans erreur", async () => {
+  // cas réel : transport saisi au 08/01 à la main, import au 01/01 → « Une affectation active existe déjà… »
+  const db = base([{ Id: 1, EmployeId: 7, RubriqueId: 3, Montant: 26000, DateDebut: '2027-01-08' },
+    { Id: 2, EmployeId: 7, RubriqueId: 4, Montant: 100000, DateDebut: '2026-01-01' },
+    { Id: 3, EmployeId: 7, RubriqueId: 4, Montant: 90000, DateDebut: '2027-03-01' }]);
+  const t = await tab.lire(db);
+  assert.equal(t.valeurs[7][3], 26000);   // visible dans le tableau du mois
+  const r = await tab.appliquer(db, { dateEffet: '2027-01-01', changements: [
+    { EmployeId: 7, RubriqueId: 3, valeur: 26000 },    // déjà la valeur du mois : inchangé
+    { EmployeId: 7, RubriqueId: 3, valeur: 30000 },    // remplace celle du 08/01
+    { EmployeId: 7, RubriqueId: 4, valeur: 120000 },   // remplace aussi celle prévue au 01/03
+  ] }, null);
+  assert.deepEqual([r.inchanges, r.modifies, r.erreurs], [1, 2, []]);
+  const ligne = (rid) => db.er.filter((a) => a.EmployeId === 7 && a.RubriqueId === rid).map((a) => [a.Montant, a.DateDebut, a.DateFin]);
+  assert.deepEqual(ligne(3), [[30000, '2027-01-01', null]]);
+  assert.deepEqual(ligne(4), [[100000, '2026-01-01', '2026-12-31'], [120000, '2027-01-01', null]]);
+});
+
+test("tableau : une modification refusée ne laisse aucune trace (transaction)", async () => {
+  const db = base([{ Id: 1, EmployeId: 7, RubriqueId: 4, Montant: 100000, DateDebut: '2026-01-01' }]);
+  const q = db.query;
+  db.query = async (sql, p) => { if (/INSERT INTO paie\.EmployeRubrique/.test(sql)) throw new Error('panne SQL'); return q(sql, p); };
   const r = await tab.appliquer(db, { dateEffet: '2027-01-01', changements: [{ EmployeId: 7, RubriqueId: 4, valeur: 120000 }] }, null);
-  assert.equal(r.erreurs.length, 1);
-  assert.equal(db.er.find((a) => a.Id === 1).DateFin, null);
+  assert.match(r.erreurs[0].erreur, /panne SQL/);
+  assert.deepEqual(db.er.map((a) => [a.Id, a.DateFin]), [[1, null]]);
+});
+
+test('tableau : une fin prévue est conservée pour la nouvelle valeur', async () => {
+  const db = base([{ Id: 1, EmployeId: 7, RubriqueId: 4, Montant: 100000, DateDebut: '2026-01-01', DateFin: '2027-06-30' }]);
+  await tab.appliquer(db, { dateEffet: '2027-01-01', changements: [{ EmployeId: 7, RubriqueId: 4, valeur: 120000 }] }, null);
+  assert.deepEqual(db.er.map((a) => [a.Montant, a.DateDebut, a.DateFin]), [[100000, '2026-01-01', '2026-12-31'], [120000, '2027-01-01', '2027-06-30']]);
 });
 
 const csvB64 = (lignes) => Buffer.from(lignes.join('\r\n')).toString('base64');

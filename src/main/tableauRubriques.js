@@ -28,10 +28,16 @@ async function dateEffetDefaut(db) {
   return p ? `${p.Annee}-${String(p.Mois).padStart(2, '0')}-01` : `${new Date().toISOString().slice(0, 7)}-01`;
 }
 
-/** Affectations actives à la date, indexées « employé|rubrique » (la plus récente si plusieurs). */
+const finDuMois = (d) => new Date(Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)), 0)).toISOString().slice(0, 10);
+
+/**
+ * Montant en vigueur pour le mois de la date : affectation active à la date, ou commencée plus tard dans le même mois
+ * (la plus récente l'emporte). Indexé « employé|rubrique ».
+ */
 async function actives(db, date) {
   const rows = await db.query(`SELECT Id, EmployeId, RubriqueId, Montant, Taux, DateDebut, DateFin, Commentaire
-    FROM paie.EmployeRubrique WHERE Actif = 1 AND DateDebut <= @d AND (DateFin IS NULL OR DateFin >= @d) ORDER BY DateDebut`, { d: date });
+    FROM paie.EmployeRubrique WHERE Actif = 1 AND DateDebut <= CAST(@f AS DATE) AND (DateFin IS NULL OR DateFin >= CAST(@d AS DATE))
+    ORDER BY DateDebut`, { d: date, f: finDuMois(date) });
   const m = new Map();
   for (const r of rows) m.set(`${r.EmployeId}|${r.RubriqueId}`, r);
   return m;
@@ -57,13 +63,17 @@ async function lire(db, date) {
 
 /**
  * Applique des changements [{ EmployeId, RubriqueId, valeur }] (valeur null ou 0 = retirer) à la date d'effet.
- * Chaque changement est indépendant : une erreur n'empêche pas les autres.
+ * À partir de la date d'effet, l'agent a exactement la valeur indiquée :
+ *  - l'affectation en cours à la date d'effet est clôturée la veille (ou corrigée si elle commence à cette date) ;
+ *  - les affectations qui commencent après la date d'effet sont remplacées (supprimées) ;
+ *  - les mois antérieurs ne changent pas.
+ * Chaque changement est enregistré dans sa propre transaction : une erreur n'en laisse aucune trace et n'empêche pas les autres.
  */
 async function appliquer(db, { dateEffet, changements }, user) {
   const d = iso(dateEffet);
   if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new Error("Indiquez la date d'effet des modifications.");
   const rubs = new Map((await rubriques(db)).map((r) => [r.Id, r]));
-  const act = await actives(db, d);
+  const vues = await actives(db, d);
   const res = { crees: 0, modifies: 0, retires: 0, inchanges: 0, erreurs: [] };
   for (const c of changements || []) {
     const emp = Number(c.EmployeId); const rid = Number(c.RubriqueId);
@@ -73,31 +83,27 @@ async function appliquer(db, { dateEffet, changements }, user) {
       const v = c.valeur === '' || c.valeur == null ? 0 : Number(c.valeur);
       if (!Number.isFinite(v) || v < 0) throw new Error('Valeur invalide (nombre positif attendu).');
       if (r.ModeCalcul === 'POURCENTAGE' && v > 100) throw new Error('Le taux doit être compris entre 0 et 100 %.');
-      const cur = act.get(`${emp}|${rid}`);
       const champ = r.ModeCalcul === 'POURCENTAGE' ? 'Taux' : 'Montant';
-      if (!v) {
-        if (!cur) { res.inchanges++; continue; }
-        if (iso(cur.DateDebut) >= d) await repo.deleteEmployeRubrique(db, cur.Id, user);
-        else await repo.closeEmployeRubrique(db, cur.Id, veille(d), user);
-        res.retires++;
-        continue;
-      }
-      if (cur && Number(cur[champ]) === v) { res.inchanges++; continue; }
-      if (cur && iso(cur.DateDebut) >= d) {
-        await repo.saveEmployeRubrique(db, { Id: cur.Id, EmployeId: emp, RubriqueId: rid, [champ]: v, DateDebut: iso(cur.DateDebut), DateFin: iso(cur.DateFin), Commentaire: cur.Commentaire }, user);
-        res.modifies++;
-        continue;
-      }
-      const finOrig = cur ? iso(cur.DateFin) : null;   // fin d'origine, lue avant la clôture
-      if (cur) await repo.closeEmployeRubrique(db, cur.Id, veille(d), user);
-      try {
-        await repo.saveEmployeRubrique(db, { EmployeId: emp, RubriqueId: rid, [champ]: v, DateDebut: d, DateFin: finOrig, Commentaire: cur ? cur.Commentaire : null }, user);
-      } catch (e) {
-        // la nouvelle valeur est refusée : l'ancienne affectation est rouverte telle qu'elle était
-        if (cur) await db.query('UPDATE paie.EmployeRubrique SET DateFin = @f WHERE Id = @id', { f: finOrig, id: cur.Id });
-        throw e;
-      }
-      if (cur) res.modifies++; else res.crees++;
+      const vue = vues.get(`${emp}|${rid}`);
+      if (vue ? Number(vue[champ]) === v : !v) { res.inchanges++; continue; }
+      const action = await db.tx(async (run) => {
+        const t = { query: run };   // les fonctions du dépôt s'exécutent dans la transaction
+        const lignes = await run(`SELECT Id, Montant, Taux, DateDebut, DateFin, Commentaire FROM paie.EmployeRubrique
+          WHERE EmployeId = @e AND RubriqueId = @r AND Actif = 1 AND (DateFin IS NULL OR DateFin >= CAST(@d AS DATE)) ORDER BY DateDebut`,
+        { e: emp, r: rid, d });
+        const avant = lignes.filter((x) => iso(x.DateDebut) < d);
+        const cur = avant[avant.length - 1] || null;           // en cours à la date d'effet, commencée avant
+        const aPartir = lignes.filter((x) => iso(x.DateDebut) >= d);   // commencées à la date d'effet ou après
+        const commentaire = (cur || aPartir[0] || {}).Commentaire || null;
+        for (const x of aPartir) await repo.deleteEmployeRubrique(t, x.Id, user);
+        if (cur) await repo.closeEmployeRubrique(t, cur.Id, veille(d), user);
+        if (!v) return 'retrait';
+        // une fin prévue (ex. indemnité jusqu'au 30/06) est conservée pour la nouvelle valeur
+        const fin = cur && cur.DateFin ? iso(cur.DateFin) : null;
+        await repo.saveEmployeRubrique(t, { EmployeId: emp, RubriqueId: rid, [champ]: v, DateDebut: d, DateFin: fin, Commentaire: commentaire }, user);
+        return cur || aPartir.length ? 'modif' : 'creation';
+      });
+      if (action === 'retrait') res.retires++; else if (action === 'modif') res.modifies++; else res.crees++;
     } catch (e) {
       res.erreurs.push({ EmployeId: emp, RubriqueId: rid, rubrique: r ? r.Libelle : String(rid), erreur: e.message });
     }
@@ -105,4 +111,4 @@ async function appliquer(db, { dateEffet, changements }, user) {
   return res;
 }
 
-module.exports = { rubriques, lire, appliquer, dateEffetDefaut, veille };
+module.exports = { rubriques, lire, appliquer, dateEffetDefaut, veille, finDuMois };
