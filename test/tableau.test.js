@@ -136,3 +136,16 @@ test('SQL : un paramètre NULL n\'est jamais utilisé tel quel dans ISNULL (le p
     assert.doesNotMatch(src, /(ISNULL|COALESCE)\(\s*@\w+\s*,/, `${f} : utilisez ISNULL(CAST(@param AS DATE), …)`);
   }
 });
+
+test("tableau : le fichier est reconnu même s'il est importé depuis l'écran des affectations ou des employés", async () => {
+  const db = base();
+  const f = csvB64(['Matricule;Nom;Prénom;Indemnité de logement (PRIME_LOG);Indemnité de transport (PRIME_TRANS)', 'M1;DIOP;Awa;100000;26000', 'M2;FALL;Modou;;26000']);
+  for (const type of ['affectations', 'employes', 'variables']) {
+    const a = await importation.analyser(db, type, 't.csv', f);
+    assert.equal(a.type, 'tableau');
+    assert.deepEqual([a.total, a.valides], [2, 2]);
+  }
+  const r = await importation.importer(db, 'affectations', 't.csv', f, null);
+  assert.equal(r.importees, 2);
+  assert.deepEqual((await tab.lire(db)).valeurs, { 7: { 4: 100000, 3: 26000 }, 8: { 3: 26000 } });
+});

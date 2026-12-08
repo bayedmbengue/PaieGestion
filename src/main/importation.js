@@ -356,10 +356,23 @@ async function analyserType(db, type, lu) {
 }
 
 /** Analyse sans rien enregistrer : { total, valides, lignes: [{ ligne, libelle, erreurs }] }. */
-async function analyser(db, type, nomFichier, base64) {
-  if (!TYPES[type]) throw new Error("Type d'import inconnu.");
+/**
+ * Un tableau « montants par agent » (Matricule + colonnes « Libellé (CODE) », sans colonne Rubrique) est reconnu
+ * quel que soit l'écran d'import utilisé : il est traité comme tel au lieu d'être refusé.
+ */
+function typeEffectif(type, lu) {
+  if (type === 'tableau') return type;
+  const cles = lu.colonnes.map(T.cle);
+  const tableau = cles.includes('matricule') && !cles.some((k) => k.startsWith('rubrique'))
+    && lu.colonnes.some((c) => /\([A-Za-z0-9_]+\)\s*$/.test(String(c))) && !cles.includes('datedembauche');
+  return tableau ? 'tableau' : type;
+}
+
+async function analyser(db, typeDemande, nomFichier, base64) {
+  if (!TYPES[typeDemande]) throw new Error("Type d'import inconnu.");
   const lu = T.lireTableau(nomFichier, base64);
   if (!lu.lignes.length) throw new Error('Le fichier ne contient aucune ligne de données sous les en-têtes.');
+  const type = typeEffectif(typeDemande, lu);
   const r = await analyserType(db, type, lu);
   return {
     type, periode: r.periode || null, dateEffet: r.dateEffet || null, total: r.lignes.length, valides: r.lignes.filter((l) => !l.erreurs.length).length,
@@ -368,9 +381,10 @@ async function analyser(db, type, nomFichier, base64) {
 }
 
 /** Enregistre les lignes valides (une à une : une erreur sur une ligne n'empêche pas les autres). */
-async function importer(db, type, nomFichier, base64, user) {
-  if (!TYPES[type]) throw new Error("Type d'import inconnu.");
+async function importer(db, typeDemande, nomFichier, base64, user) {
+  if (!TYPES[typeDemande]) throw new Error("Type d'import inconnu.");
   const lu = T.lireTableau(nomFichier, base64);
+  const type = typeEffectif(typeDemande, lu);
   const r = await analyserType(db, type, lu);
   let ok = 0; const echecs = [];
   for (const l of r.lignes) {
