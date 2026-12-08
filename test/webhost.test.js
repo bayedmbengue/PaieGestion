@@ -134,6 +134,40 @@ test('sans base configurée : redirection vers l\'écran de connexion SQL', asyn
   } finally { await host.close(); }
 });
 
+test('arrêt automatique : signal de fermeture de la fenêtre, annulé par un rechargement', async () => {
+  let arrete = false;
+  const { host, port } = await demarrer({ onIdle: () => { arrete = true; }, byeMs: 150, checkMs: 40 });
+  try {
+    await req(port, { method: 'POST', path: '/api/ping', headers: { Cookie: cookie(host) } });
+    await req(port, { method: 'POST', path: '/api/bye', headers: { Cookie: cookie(host) } });
+    await req(port, { method: 'POST', path: '/api/ping', headers: { Cookie: cookie(host) } });   // rechargement de la page
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(arrete, false);
+    await req(port, { method: 'POST', path: '/api/bye', headers: { Cookie: cookie(host) } });   // fermeture
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(arrete, true);
+  } finally { await host.close(); }
+});
+
+test("pas d'arrêt pour une fenêtre en arrière-plan : le délai par défaut est long", async () => {
+  let arrete = false;
+  const { host, port } = await demarrer({ onIdle: () => { arrete = true; }, checkMs: 40 });
+  try {
+    await req(port, { method: 'POST', path: '/api/ping', headers: { Cookie: cookie(host) } });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(arrete, false);
+  } finally { await host.close(); }
+});
+
+test('fichier trop volumineux : réponse claire, connexion conservée', async () => {
+  const { host, port } = await demarrer({});
+  try {
+    const gros = JSON.stringify({ channel: 'import:analyser', args: ['x', 'a.csv', 'A'.repeat(5 * 1024 * 1024 + 10)] });
+    const r = await req(port, { method: 'POST', path: '/api/call', headers: { 'Content-Type': 'application/json', Cookie: cookie(host) }, body: gros });
+    assert.match(JSON.parse(r.text).error, /trop volumineux/);
+  } finally { await host.close(); }
+});
+
 test('arrêt automatique quand la fenêtre est fermée (plus de signal de vie)', async () => {
   let arrete = false;
   const { host, port } = await demarrer({ onIdle: () => { arrete = true; }, idleMs: 150, checkMs: 40 });

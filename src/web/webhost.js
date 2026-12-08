@@ -18,7 +18,10 @@ const MIME = {
 };
 
 function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.0.0', token = crypto.randomBytes(24).toString('hex'),
-  onIdle = () => {}, idleMs = 20000, firstPingMs = 120000, checkMs = 2000 }) {
+  // Arrêt automatique : la fenêtre signale sa fermeture (/api/bye) ; sinon, filet de sécurité après une longue
+  // absence de signe de vie. Les navigateurs ralentissent fortement les minuteries d'une fenêtre en arrière-plan
+  // (réduite, ordinateur verrouillé) : un délai court arrêtait le serveur en plein travail (« Failed to fetch »).
+  onIdle = () => {}, idleMs = 3 * 60 * 60 * 1000, byeMs = 15000, firstPingMs = 120000, checkMs = 2000 }) {
   let db = null;
   let currentUser = null;
   let setupState = { cfg: null, error: null };
@@ -27,6 +30,7 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
   let timer = null;
   const started = Date.now();
   let lastPing = 0;
+  let byeAt = 0;   // fermeture de la fenêtre signalée : arrêt dans byeMs sauf si elle revient (rechargement)
 
   const handlers = new Map();
   const handle = (channel, perm, fn) => handlers.set(channel, { perm, fn });
@@ -101,17 +105,22 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
   const json = (res, obj) => send(res, 200, JSON.stringify(obj), 'application/json; charset=utf-8');
   const readBody = (req) => new Promise((resolve, reject) => {
     const chunks = []; let n = 0;
-    req.on('data', (c) => { n += c.length; if (n > 5 * 1024 * 1024) { reject(new Error('Requête trop volumineuse.')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { reject(new Error('JSON invalide.')); } });
+    // Au-delà de 5 Mo : on ignore la suite sans couper la connexion, pour pouvoir répondre un message clair
+    req.on('data', (c) => { n += c.length; if (n <= 5 * 1024 * 1024) chunks.push(c); });
+    req.on('end', () => { if (n > 5 * 1024 * 1024) reject(new Error('Fichier trop volumineux (5 Mo au plus) : découpez-le en plusieurs fichiers.')); });
+    req.on('end', () => { if (n > 5 * 1024 * 1024) return; try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch (e) { reject(new Error('JSON invalide.')); } });
     req.on('error', reject);
   });
   const redirect = (res, to, extra = {}) => { res.writeHead(302, { Location: to, 'Cache-Control': 'no-store', ...extra }); res.end(); };
 
   async function api(req, res, pathname) {
     if (!originOk(req)) return send(res, 403, 'Origine non autorisée');
+    if (pathname === '/api/bye') { byeAt = Date.now(); return send(res, 204, ''); }
+    lastPing = Date.now(); byeAt = 0;   // toute requête de la fenêtre est un signe de vie
     if (!/^application\/json/i.test(String(req.headers['content-type'] || '')) && pathname !== '/api/ping') return send(res, 415, 'JSON attendu');
-    if (pathname === '/api/ping') { lastPing = Date.now(); return json(res, { ok: true }); }
-    const body = await readBody(req);
+    if (pathname === '/api/ping') return json(res, { ok: true });
+    let body;
+    try { body = await readBody(req); } catch (err) { return json(res, { ok: false, error: err.message }); }
     if (pathname === '/api/call') return json(res, await call(String(body.channel || ''), body.args));
     if (pathname.startsWith('/api/setup/')) return json(res, await setupCall(pathname.slice('/api/setup/'.length), body));
     if (pathname === '/api/openSetup') {
@@ -162,7 +171,7 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
         // Arrêt automatique quand la fenêtre est fermée (plus de signal de vie)
         timer = setInterval(() => {
           const now = Date.now();
-          if ((lastPing && now - lastPing > idleMs) || (!lastPing && now - started > firstPingMs)) onIdle();
+          if ((byeAt && now - byeAt > byeMs) || (lastPing && now - lastPing > idleMs) || (!lastPing && now - started > firstPingMs)) onIdle();
         }, checkMs);
         if (timer.unref) timer.unref();
         resolve(port);
