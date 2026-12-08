@@ -418,7 +418,7 @@ async function saveEmployeRubrique(db, d, user) {
   const id = d.Id ? Number(d.Id) : null;
   const chev = await db.query(`SELECT TOP 1 Id FROM paie.EmployeRubrique
     WHERE EmployeId = @e AND RubriqueId = @r AND Actif = 1
-      AND DateDebut <= ISNULL(@fin, '9999-12-31') AND ISNULL(DateFin, '9999-12-31') >= @debut
+      AND DateDebut <= ISNULL(CAST(@fin AS DATE), '9999-12-31') AND ISNULL(DateFin, '9999-12-31') >= CAST(@debut AS DATE)
       AND (@id IS NULL OR Id <> @id)`,
     { e: emp, r: rub, debut, fin, id });
   if (chev[0]) throw new Error('Une affectation active existe déjà pour cet employé et cette rubrique sur ces dates.');

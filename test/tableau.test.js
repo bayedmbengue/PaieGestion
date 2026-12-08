@@ -126,3 +126,13 @@ test('tableau : colonne non reconnue signalée', async () => {
   const a = await importation.analyser(db, 'tableau', 't.csv', csvB64(['Matricule;PRIME_LOG;indemnite de transport', 'M1;5000;1000']));
   assert.equal(a.valides, 1);
 });
+
+test('SQL : un paramètre NULL n\'est jamais utilisé tel quel dans ISNULL (le pilote le déclare nvarchar(1))', () => {
+  // ISNULL(@fin, '9999-12-31') avec @fin NULL donnait « 9 » → « Conversion failed when converting date… »
+  const fs = require('fs'); const path = require('path');
+  const dir = path.join(__dirname, '..', 'src', 'main');
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    assert.doesNotMatch(src, /(ISNULL|COALESCE)\(\s*@\w+\s*,/, `${f} : utilisez ISNULL(CAST(@param AS DATE), …)`);
+  }
+});
