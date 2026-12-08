@@ -256,6 +256,60 @@ async function analyserAffectations(db, lu) {
   return { lignes };
 }
 
+// ───────────────────────── Tableau « rubriques par agent » ─────────────────────────
+// Une ligne par agent, une colonne par rubrique : « Libellé (CODE) ». Case vide = pas de changement ; 0 = retirer.
+const COLS_TABLEAU_FIXES = ['matricule', 'nom', 'prenom'];
+
+function rubriqueDeColonne(entete, rubs) {
+  const m = /\(([^()]+)\)\s*$/.exec(String(entete || ''));
+  const k = T.cle(entete);
+  return (m && rubs.find((r) => T.cle(r.Code) === T.cle(m[1]))) || rubs.find((r) => T.cle(r.Code) === k || T.cle(r.Libelle) === k) || null;
+}
+
+async function analyserTableau(db, lu) {
+  const tab = require('./tableauRubriques');
+  if (!lu.colonnes.some((c) => T.cle(c) === 'matricule')) throw new Error('Colonne « Matricule » absente. Téléchargez la maquette (tableau pré-rempli) pour voir les en-têtes attendus.');
+  const t = await tab.lire(db);
+  const cols = []; const inconnues = [];
+  for (const c of lu.colonnes) {
+    const k = T.cle(c);
+    if (!k || COLS_TABLEAU_FIXES.includes(k)) continue;
+    const r = rubriqueDeColonne(c, t.rubriques);
+    if (r) cols.push({ k, r }); else inconnues.push(c);
+  }
+  if (inconnues.length) throw new Error(`Colonnes non reconnues : ${inconnues.join(', ')}. Chaque colonne doit être une rubrique du catalogue (« Libellé (CODE) » comme dans la maquette), à montant ou en %.`);
+  if (!cols.length) throw new Error('Aucune colonne de rubrique dans le fichier.');
+  const emps = new Map(t.employes.map((e) => [String(e.Matricule).toUpperCase(), e]));
+  const fmtv = (r, v) => (r.Pourcentage ? `${String(v).replace('.', ',')} %` : new Intl.NumberFormat('fr-FR').format(v));
+  const vus = new Set();
+  const lignes = [];
+  for (const l of lu.lignes) {
+    const erreurs = []; const changements = []; const textes = [];
+    const mat = String(l.matricule == null ? '' : l.matricule).trim();
+    const e = emps.get(mat.toUpperCase());
+    if (!mat) erreurs.push('Matricule manquant'); else if (!e) erreurs.push(`Matricule inconnu ou employé inactif « ${mat} »`);
+    if (e && vus.has(e.Id)) erreurs.push('Agent en double dans le fichier');
+    if (e) vus.add(e.Id);
+    for (const { k, r } of cols) {
+      const brut = l[k];
+      if (brut == null || String(brut).trim() === '') continue;
+      let v;
+      try { v = T.enNombre(brut); } catch (err) { erreurs.push(`${r.Libelle} : ${err.message}`); continue; }
+      if (v < 0) { erreurs.push(`${r.Libelle} : valeur négative`); continue; }
+      if (r.Pourcentage && v > 100) { erreurs.push(`${r.Libelle} : taux supérieur à 100 %`); continue; }
+      const cur = e && t.valeurs[e.Id] ? t.valeurs[e.Id][r.Id] : undefined;
+      if ((cur || 0) === v) continue;
+      changements.push({ EmployeId: e ? e.Id : null, RubriqueId: r.Id, valeur: v });
+      textes.push(!v ? `${r.Libelle} : retirée (${fmtv(r, cur)})` : cur ? `${r.Libelle} : ${fmtv(r, cur)} → ${fmtv(r, v)}` : `${r.Libelle} : ${fmtv(r, v)} (nouvelle)`);
+    }
+    if (!changements.length && !erreurs.length) continue;   // agent sans changement : rien à faire
+    const nom = e ? `${e.Matricule} — ${e.Nom} ${e.Prenom}` : mat || '?';
+    lignes.push({ ligne: l._ligne, erreurs, libelle: `${nom} · ${textes.join(' ; ') || 'aucun changement'}`, donnees: { dateEffet: t.date, changements } });
+  }
+  const periode = await repo.periodeOuverte(db);
+  return { periode, lignes, dateEffet: t.date };
+}
+
 // ───────────────────────── Points d'entrée ─────────────────────────
 const TYPES = {
   employes: {
@@ -274,6 +328,16 @@ const TYPES = {
       ]);
     },
   },
+  tableau: {
+    nom: 'montants des rubriques par agent',
+    /** Maquette pré-remplie avec les montants en vigueur : on la modifie dans Excel puis on la réimporte. */
+    modele: async (db) => {
+      const t = await require('./tableauRubriques').lire(db);
+      const n = (v) => (v == null ? '' : String(v).replace('.', ','));
+      return T.modeleCsv(['Matricule', 'Nom', 'Prénom', ...t.rubriques.map((r) => `${r.Libelle}${r.Pourcentage ? ' %' : ''} (${r.Code})`)],
+        t.employes.map((e) => [e.Matricule, e.Nom, e.Prenom, ...t.rubriques.map((r) => n((t.valeurs[e.Id] || {})[r.Id]))]));
+    },
+  },
   affectations: {
     nom: 'rubriques affectées',
     modele: async () => T.modeleCsv(COLS_AFFECTATIONS.map((c) => c[1]), [
@@ -287,6 +351,7 @@ const TYPES = {
 async function analyserType(db, type, lu) {
   if (type === 'employes') return { lignes: await analyserEmployes(db, lu) };
   if (type === 'affectations') return analyserAffectations(db, lu);
+  if (type === 'tableau') return analyserTableau(db, lu);
   return analyserVariables(db, lu);
 }
 
@@ -297,7 +362,7 @@ async function analyser(db, type, nomFichier, base64) {
   if (!lu.lignes.length) throw new Error('Le fichier ne contient aucune ligne de données sous les en-têtes.');
   const r = await analyserType(db, type, lu);
   return {
-    type, periode: r.periode || null, total: r.lignes.length, valides: r.lignes.filter((l) => !l.erreurs.length).length,
+    type, periode: r.periode || null, dateEffet: r.dateEffet || null, total: r.lignes.length, valides: r.lignes.filter((l) => !l.erreurs.length).length,
     lignes: r.lignes.map(({ ligne, libelle, erreurs }) => ({ ligne, libelle, erreurs })),
   };
 }
@@ -313,17 +378,23 @@ async function importer(db, type, nomFichier, base64, user) {
     try {
       if (type === 'employes') await repo.saveEmploye(db, l.donnees, user);
       else if (type === 'affectations') await repo.saveEmployeRubrique(db, l.donnees, user);
+      else if (type === 'tableau') {
+        const r = await require('./tableauRubriques').appliquer(db, l.donnees, user);
+        if (r.erreurs.length) throw new Error(r.erreurs.map((x) => `${x.rubrique} : ${x.erreur}`).join(' ; '));
+      }
       else if (l.donnees.JoursTravailles != null) await repo.savePresence(db, l.donnees, user);
       else await repo.saveVariable(db, l.donnees, user);
       ok++;
     } catch (e) { echecs.push({ ligne: l.ligne, libelle: l.libelle, erreur: e.message }); }
   }
-  await repo.audit(db, user, 'IMPORT', { employes: 'Employe', affectations: 'EmployeRubrique' }[type] || 'VariablePaie', null, `${String(nomFichier || '').slice(0, 100)} : ${ok} ligne(s) importée(s), ${echecs.length} échec(s)`);
+  await repo.audit(db, user, 'IMPORT', { employes: 'Employe', affectations: 'EmployeRubrique', tableau: 'EmployeRubrique' }[type] || 'VariablePaie', null, `${String(nomFichier || '').slice(0, 100)} : ${ok} ligne(s) importée(s), ${echecs.length} échec(s)`);
   return { importees: ok, ignorees: r.lignes.length - ok - echecs.length, echecs };
 }
 
 /** En-têtes de la maquette : [{ entete, obligatoire }]. */
 function colonnes(type) {
+  if (type === 'tableau') return [{ entete: 'Matricule', obligatoire: true }, { entete: 'Nom', obligatoire: false }, { entete: 'Prénom', obligatoire: false },
+    { entete: 'une colonne par rubrique « Libellé (CODE) » : montant mensuel (ou taux %) ; case vide = inchangé ; 0 = retirer', obligatoire: false }];
   const defs = { employes: COLS_EMPLOYES, variables: COLS_VARIABLES, affectations: COLS_AFFECTATIONS }[type];
   if (!defs) throw new Error("Type d'import inconnu.");
   return defs.map((d) => ({ entete: d[1], obligatoire: !!d[3] }));

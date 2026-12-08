@@ -14,6 +14,7 @@ const complements = require('./complements');
 const importation = require('./importation');
 const convention = require('./convention');
 const treizieme = require('./treizieme');
+const tableauRubriques = require('./tableauRubriques');
 const { calcParts } = require('./parts');
 const conges = require('./conges');
 const { bulletinsDocument } = require('./bulletin');
@@ -106,6 +107,8 @@ function registerApi(handle, E) {
   handle('emprub:save', 'write', (d) => repo.saveEmployeRubrique(db, d, E.user()));
   handle('emprub:close', 'write', (id, dateFin) => repo.closeEmployeRubrique(db, Number(id), dateFin, E.user()));
   handle('emprub:delete', 'write', (id) => repo.deleteEmployeRubrique(db, Number(id), E.user()));
+  handle('emprub:tableau', 'read', (date) => tableauRubriques.lire(db, date));
+  handle('emprub:tableauMaj', 'write', (d) => { E.need('paie'); return tableauRubriques.appliquer(db, d || {}, E.user()); });
   handle('emp:parts', 'read', (d) => calcParts(d || {}));
 
   handle('per:get', 'read', (annee, mois) => repo.findPeriode(db, annee, mois));

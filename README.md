@@ -142,3 +142,10 @@ Trois imports (fichier Excel .xlsx ou CSV « ; »), chacun avec sa maquette tél
 | Employés | Employés > Importer | Matricule, Nom, Prénom, Date d'embauche, Salaire de base |
 | Variables du mois (période ouverte) | Paie mensuelle > Variables > Importer | Matricule ; Rubrique + Heures ou Montant, ou Jours travaillés ; Période (MM/AAAA) facultative |
 | Rubriques affectées sur une période | Rubriques de paie > Affectations > Importer | Matricule, Rubrique, Date de début (+ Montant mensuel, Taux %, ou Montant du prêt et Durée) |
+
+## 15. Version 1.5.0 : montants des rubriques par agent
+
+Rubriques de paie > **Montants par agent** : un agent par ligne, une rubrique par colonne (montant mensuel, ou taux pour une rubrique en %).
+- Modification directe dans le tableau, avec une **date d'effet** (par défaut le 1er jour de la période ouverte). Une affectation commencée avant est clôturée la veille et une nouvelle commence à la date d'effet : l'historique est conservé. Case vidée = rubrique retirée.
+- **Exporter vers Excel** : fichier CSV pré-rempli avec les montants en vigueur. On le modifie dans Excel puis **Importer** : case vide = inchangé, 0 = retirer ; seuls les montants qui changent sont listés et appliqués.
+- Rubriques en heures et prêts échelonnés : hors tableau (variables du mois, affectations).

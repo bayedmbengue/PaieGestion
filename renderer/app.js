@@ -528,6 +528,11 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.5.0', 'Décembre 2026', [
+    "Rubriques de paie > « Montants par agent » : tableau agents × rubriques, modifiable directement (case vidée = rubrique retirée), avec date d'effet ; les mois antérieurs gardent les anciens montants.",
+    "« Exporter vers Excel » : le tableau pré-rempli avec les montants actuels ; modifiez-le dans Excel puis « Importer » : seuls les montants qui changent sont appliqués.",
+    "Mode navigateur : plus d'arrêt du serveur quand la fenêtre est en arrière-plan (« Failed to fetch »).",
+  ]],
   ['1.4.0', 'Décembre 2026', [
     "Import des rubriques affectées sur une période, pour plusieurs agents (Rubriques de paie > Affectations > Importer) : montant mensuel, taux ou prêt, date de début et de fin.",
     "Maquettes d'import (employés, variables du mois, rubriques affectées) : bouton « Télécharger la maquette » et liste des colonnes dans chaque fenêtre d'import.",
@@ -629,6 +634,7 @@ async function openAcomptes() {
 const IMPORT_TYPES = {
   employes: { titre: 'Importer des employés', aide: "Une ligne par employé. Colonnes obligatoires : Matricule, Nom, Prénom, Date d'embauche, Salaire de base. Les matricules déjà présents dans PaieGestion sont refusés." },
   variables: { titre: 'Importer les variables du mois', aide: "Éléments du mois en cours (période ouverte), pour plusieurs agents : une ligne par élément, Matricule + Rubrique (code ou libellé du catalogue) avec Heures (heures supplémentaires) ou Montant. Pour des jours travaillés, laissez la rubrique vide et remplissez « Jours travaillés ». La colonne « Période » (MM/AAAA) est facultative : si elle est remplie, elle doit être celle de la période ouverte." },
+  tableau: { titre: 'Importer les montants des rubriques par agent', aide: "Tableau : une ligne par agent, une colonne par rubrique. Le plus simple : « Exporter vers Excel » (tableau pré-rempli avec les montants actuels), modifiez les montants, puis importez ce fichier. Case vide = inchangé ; 0 = retirer la rubrique. Les modifications prennent effet au 1er jour de la période ouverte ; seuls les agents dont un montant change sont listés." },
   affectations: { titre: 'Importer des rubriques affectées sur une période', aide: "Rubriques versées ou retenues chaque mois entre deux dates (indemnités, primes fixes, cotisations, prêts…), pour plusieurs agents : une ligne par agent et par rubrique. Montant mensuel (ou Taux % pour une rubrique en pourcentage ; Montant du prêt + Durée pour un prêt). Date de fin vide = sans limite." },
 };
 function lireFichier(f) {
@@ -668,7 +674,7 @@ function openImport(type, apres) {
       fichier = { name: f.name, b64: await lireFichier(f) };
       analyse = await api('import:analyser', type, fichier.name, fichier.b64);
       const err = analyse.lignes.filter((l) => l.erreurs.length);
-      $('#im_res', root).innerHTML = `<div class="banner ${err.length ? '' : 'okb'}"><b>${analyse.valides} ligne(s) prête(s) à importer</b> sur ${analyse.total}${err.length ? ` · ${err.length} ligne(s) avec erreur, qui ne seront pas importées` : ''}${analyse.periode ? ` · période ${MOIS[analyse.periode.Mois - 1]} ${analyse.periode.Annee}` : ''}.</div>
+      $('#im_res', root).innerHTML = `<div class="banner ${err.length ? '' : 'okb'}"><b>${analyse.valides} ligne(s) prête(s) à importer</b> sur ${analyse.total}${err.length ? ` · ${err.length} ligne(s) avec erreur, qui ne seront pas importées` : ''}${analyse.dateEffet ? ` · effet au ${fmtDate(analyse.dateEffet)}` : analyse.periode ? ` · période ${MOIS[analyse.periode.Mois - 1]} ${analyse.periode.Annee}` : ''}${type === 'tableau' && !analyse.total ? ' · aucun montant ne change par rapport à PaieGestion' : ''}.</div>
         <div class="tw" style="max-height:320px;overflow:auto"><table class="mini"><thead><tr><th>Ligne</th><th>Contenu</th><th>Résultat</th></tr></thead><tbody>
         ${analyse.lignes.slice(0, 500).map((l) => `<tr><td>${l.ligne}</td><td>${esc(l.libelle)}</td><td>${l.erreurs.length ? `<span class="badge err">Refusée</span> ${esc(l.erreurs.join(' ; '))}` : '<span class="badge ok">Prête</span>'}</td></tr>`).join('')}
         </tbody></table></div>`;
@@ -1014,11 +1020,65 @@ const MODE_RUB = { FIXE: 'Montant fixe', POURCENTAGE: '% salaire de base', VARIA
 
 // ───────────── Rubriques de paie (module autonome) ─────────────
 async function pageRubriques() {
-  const tabs = [['catalogue', 'Catalogue des rubriques'], ['affectations', 'Affectations aux employés']];
+  const tabs = [['catalogue', 'Catalogue des rubriques'], ['tableau', 'Montants par agent'], ['affectations', 'Affectations aux employés']];
   $('#page').innerHTML = `<div class="tabs">${tabs.map(([id, t]) => `<button data-rubtab="${id}" class="${state.rubTab === id ? 'on' : ''}">${t}</button>`).join('')}</div><div id="tabc"></div>`;
   document.querySelectorAll('[data-rubtab]').forEach((b) => { b.onclick = () => { state.rubTab = b.dataset.rubtab; guard(pageRubriques)(); }; });
   if (state.rubTab === 'affectations') await tabRubriquesAffectations();
+  else if (state.rubTab === 'tableau') await tabRubriquesTableau();
   else await tabRubriquesCatalogue();
+}
+
+// ───────────── Montants des rubriques par agent (tableau modifiable, import/export Excel) ─────────────
+async function tabRubriquesTableau() {
+  const t = await api('emprub:tableau', state.tabDate || null);
+  state.tabDate = t.date;
+  const write = can('write') && can('paie');
+  const utilisees = new Set(); for (const v of Object.values(t.valeurs)) for (const k of Object.keys(v)) utilisees.add(Number(k));
+  state.tabCols = state.tabCols || [];
+  const cols = t.rubriques.filter((r) => utilisees.has(r.Id) || state.tabCols.includes(r.Id));
+  const autres = t.rubriques.filter((r) => !cols.includes(r));
+  const modifs = new Map();   // « emp|rub » → valeur saisie
+  const val = (e, r) => ((t.valeurs[e.Id] || {})[r.Id]);
+  $('#tabc').innerHTML = `<div class="bar"><h2>Montants des rubriques par agent</h2>
+      <input id="tb_q" type="search" placeholder="Rechercher un agent…" value="${esc(state.tabQ || '')}">
+      <span class="sp"></span>
+      <button id="tb_exp">Exporter vers Excel</button>${write ? ' <button id="tb_imp">Importer (Excel/CSV)…</button>' : ''}</div>
+    <p class="muted" style="margin-top:0">Montant mensuel affecté à chaque agent (taux pour une rubrique en %). ${write ? "Modifiez les cases puis cliquez sur « Enregistrer » : une case vidée retire la rubrique à l'agent. Pour un grand nombre d'agents : « Exporter vers Excel », modifiez le fichier, puis « Importer »." : ''}</p>
+    <div class="bar" style="gap:10px">
+      ${inp("Valeurs en vigueur au / date d'effet des modifications", 'tb_date', t.date, 'date')}
+      ${write && autres.length ? sel('Ajouter une colonne', 'tb_add', [['', '— rubrique —']].concat(autres.map((r) => [r.Id, `${r.Libelle} (${r.Code})`])), '') : ''}
+      <span class="sp"></span>${write ? '<button class="p" id="tb_save" disabled>Enregistrer</button>' : ''}</div>
+    <div class="tw" style="max-height:62vh;overflow:auto"><table class="grid-saisie"><thead><tr><th style="position:sticky;left:0;background:#F5F8F7;z-index:2">Agent</th>
+      ${cols.map((r) => `<th class="n" style="min-width:120px">${esc(r.Libelle)}${r.Pourcentage ? ' (%)' : ''}<br><span class="muted" style="font-weight:400">${esc(r.Code)}${r.Type === 'RETENUE' ? ' · retenue' : ''}</span></th>`).join('')}
+      </tr></thead><tbody>
+      ${t.employes.map((e) => `<tr data-q="${esc(`${e.Matricule} ${e.Nom} ${e.Prenom}`.toLowerCase())}"><td style="position:sticky;left:0;background:#fff;white-space:nowrap"><b>${esc(e.Nom)}</b> ${esc(e.Prenom)} <span class="muted">${esc(e.Matricule)}</span></td>
+        ${cols.map((r) => { const v = val(e, r); return `<td class="n">${write ? `<input class="tb_c" data-e="${e.Id}" data-r="${r.Id}" data-v="${v == null ? '' : v}" type="number" min="0" step="${r.Pourcentage ? '0.01' : '1'}" value="${v == null ? '' : v}" style="width:110px;text-align:right">` : (v == null ? '' : r.Pourcentage ? `${String(v).replace('.', ',')} %` : fmt(v))}</td>`; }).join('')}</tr>`).join('') || `<tr><td class="empty" colspan="${cols.length + 1}">Aucun agent actif.</td></tr>`}
+      </tbody></table></div>`;
+  const filtre = () => { const q = (state.tabQ || '').trim().toLowerCase(); document.querySelectorAll('tr[data-q]').forEach((tr) => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; }); };
+  $('#tb_q').oninput = (ev) => { state.tabQ = ev.target.value; filtre(); }; filtre();
+  $('[name=tb_date]').onchange = (ev) => { if (modifs.size && !confirm('Les modifications non enregistrées seront perdues. Continuer ?')) { ev.target.value = t.date; return; } state.tabDate = ev.target.value; guard(tabRubriquesTableau)(); };
+  if ($('[name=tb_add]')) $('[name=tb_add]').onchange = (ev) => { if (!ev.target.value) return; state.tabCols.push(Number(ev.target.value)); guard(tabRubriquesTableau)(); };
+  $('#tb_exp').onclick = guard(async () => { const r = await api('import:modele', 'tableau'); if (r.saved) toast('Tableau exporté.'); });
+  if ($('#tb_imp')) $('#tb_imp').onclick = () => openImport('tableau', () => guard(tabRubriquesTableau)());
+  document.querySelectorAll('.tb_c').forEach((c) => {
+    c.oninput = () => {
+      const k = `${c.dataset.e}|${c.dataset.r}`;
+      if (String(c.value) === String(c.dataset.v)) { modifs.delete(k); c.style.background = ''; } else { modifs.set(k, c.value); c.style.background = '#FFF4D6'; }
+      $('#tb_save').disabled = !modifs.size; $('#tb_save').textContent = modifs.size ? `Enregistrer (${modifs.size})` : 'Enregistrer';
+    };
+  });
+  if ($('#tb_save')) $('#tb_save').onclick = guard(async () => {
+    const dateEffet = $('[name=tb_date]').value;
+    const changements = [...modifs].map(([k, v]) => { const [e, r] = k.split('|').map(Number); return { EmployeId: e, RubriqueId: r, valeur: v === '' ? null : Number(v) }; });
+    if (!(await confirmBox(`Enregistrer ${changements.length} modification(s) avec effet au ${fmtDate(dateEffet)} ? Les mois antérieurs gardent les anciens montants.`, 'Enregistrer', 'p'))) return;
+    const r = await api('emprub:tableauMaj', { dateEffet, changements });
+    toast(`${r.crees} ajout(s), ${r.modifies} modification(s), ${r.retires} retrait(s). Recalculez la paie du mois pour l'appliquer.`);
+    if (r.erreurs.length) {
+      const nom = (id) => { const e = t.employes.find((x) => x.Id === id); return e ? `${e.Nom} ${e.Prenom}` : id; };
+      openModal({ title: 'Modifications refusées', wide: true, body: `<ul class="plain">${r.erreurs.map((x) => `<li><b>${esc(nom(x.EmployeId))}</b> · ${esc(x.rubrique)} : ${esc(x.erreur)}</li>`).join('')}</ul>`, buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
+    }
+    await tabRubriquesTableau();
+  });
 }
 
 async function tabRubriquesCatalogue() {
