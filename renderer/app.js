@@ -1047,12 +1047,12 @@ async function tabRubriquesTableau() {
     <div class="bar" style="gap:10px">
       ${inp("Valeurs en vigueur au / date d'effet des modifications", 'tb_date', t.date, 'date')}
       ${write && autres.length ? sel('Ajouter une colonne', 'tb_add', [['', '— rubrique —']].concat(autres.map((r) => [r.Id, `${r.Libelle} (${r.Code})`])), '') : ''}
-      <span class="sp"></span>${write ? '<button class="p" id="tb_save" disabled>Enregistrer</button>' : ''}</div>
+      <span class="sp"></span>${write ? '<span class="muted" id="tb_etat">Aucune modification en cours</span> <button class="p" id="tb_save">Enregistrer</button>' : ''}</div>
     <div class="tw" style="max-height:62vh;overflow:auto"><table class="grid-saisie"><thead><tr><th style="position:sticky;left:0;background:#F5F8F7;z-index:2">Agent</th>
       ${cols.map((r) => `<th class="n" style="min-width:120px">${esc(r.Libelle)}${r.Pourcentage ? ' (%)' : ''}<br><span class="muted" style="font-weight:400">${esc(r.Code)}${r.Type === 'RETENUE' ? ' · retenue' : ''}</span></th>`).join('')}
       </tr></thead><tbody>
       ${t.employes.map((e) => `<tr data-q="${esc(`${e.Matricule} ${e.Nom} ${e.Prenom}`.toLowerCase())}"><td style="position:sticky;left:0;background:#fff;white-space:nowrap"><b>${esc(e.Nom)}</b> ${esc(e.Prenom)} <span class="muted">${esc(e.Matricule)}</span></td>
-        ${cols.map((r) => { const v = val(e, r); return `<td class="n">${write ? `<input class="tb_c" data-e="${e.Id}" data-r="${r.Id}" data-v="${v == null ? '' : v}" type="number" min="0" step="${r.Pourcentage ? '0.01' : '1'}" value="${v == null ? '' : v}" style="width:110px;text-align:right">` : (v == null ? '' : r.Pourcentage ? `${String(v).replace('.', ',')} %` : fmt(v))}</td>`; }).join('')}</tr>`).join('') || `<tr><td class="empty" colspan="${cols.length + 1}">Aucun agent actif.</td></tr>`}
+        ${cols.map((r) => { const v = val(e, r); return `<td class="n">${write ? `<input class="tb_c" data-e="${e.Id}" data-r="${r.Id}" data-p="${r.Pourcentage ? 1 : 0}" data-v="${v == null ? '' : v}" type="text" inputmode="decimal" value="${v == null ? '' : String(v).replace('.', ',')}" style="width:110px;text-align:right">` : (v == null ? '' : r.Pourcentage ? `${String(v).replace('.', ',')} %` : fmt(v))}</td>`; }).join('')}</tr>`).join('') || `<tr><td class="empty" colspan="${cols.length + 1}">Aucun agent actif.</td></tr>`}
       </tbody></table></div>`;
   const filtre = () => { const q = (state.tabQ || '').trim().toLowerCase(); document.querySelectorAll('tr[data-q]').forEach((tr) => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; }); };
   $('#tb_q').oninput = (ev) => { state.tabQ = ev.target.value; filtre(); }; filtre();
@@ -1060,14 +1060,28 @@ async function tabRubriquesTableau() {
   if ($('[name=tb_add]')) $('[name=tb_add]').onchange = (ev) => { if (!ev.target.value) return; state.tabCols.push(Number(ev.target.value)); guard(tabRubriquesTableau)(); };
   $('#tb_exp').onclick = guard(async () => { const r = await api('import:modele', 'tableau'); if (r.saved) toast('Tableau exporté.'); });
   if ($('#tb_imp')) $('#tb_imp').onclick = () => openImport('tableau', () => guard(tabRubriquesTableau)());
+  // Saisie libre « 120 000 », « 2,5 » : lue comme un nombre ; une saisie illisible est signalée, jamais prise pour un retrait
+  const lireCase = (txt) => { const t = String(txt).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.'); if (t === '') return ''; const n = Number(t); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+  const invalides = new Set();
+  const etat = () => {
+    if (!$('#tb_save')) return;
+    $('#tb_save').textContent = modifs.size ? `Enregistrer (${modifs.size})` : 'Enregistrer';
+    $('#tb_etat').textContent = invalides.size ? `${invalides.size} case(s) illisible(s), en rouge` : modifs.size ? `${modifs.size} modification(s) non enregistrée(s)` : 'Aucune modification en cours';
+  };
   document.querySelectorAll('.tb_c').forEach((c) => {
     c.oninput = () => {
       const k = `${c.dataset.e}|${c.dataset.r}`;
-      if (String(c.value) === String(c.dataset.v)) { modifs.delete(k); c.style.background = ''; } else { modifs.set(k, c.value); c.style.background = '#FFF4D6'; }
-      $('#tb_save').disabled = !modifs.size; $('#tb_save').textContent = modifs.size ? `Enregistrer (${modifs.size})` : 'Enregistrer';
+      const v = lireCase(c.value);
+      invalides.delete(k);
+      if (Number.isNaN(v) || (c.dataset.p === '1' && v > 100)) { invalides.add(k); modifs.delete(k); c.style.background = '#FDE2E1'; }
+      else if (String(v) === String(c.dataset.v)) { modifs.delete(k); c.style.background = ''; }
+      else { modifs.set(k, v); c.style.background = '#FFF4D6'; }
+      etat();
     };
   });
   if ($('#tb_save')) $('#tb_save').onclick = guard(async () => {
+    if (invalides.size) { toast('Corrigez les cases en rouge (nombre positif ; taux de 0 à 100).', 'warn'); return; }
+    if (!modifs.size) { toast("Aucune modification à enregistrer. Les montants importés sont déjà enregistrés : modifiez une case pour l'enregistrer."); return; }
     const dateEffet = $('[name=tb_date]').value;
     const changements = [...modifs].map(([k, v]) => { const [e, r] = k.split('|').map(Number); return { EmployeId: e, RubriqueId: r, valeur: v === '' ? null : Number(v) }; });
     if (!(await confirmBox(`Enregistrer ${changements.length} modification(s) avec effet au ${fmtDate(dateEffet)} ? Les mois antérieurs gardent les anciens montants.`, 'Enregistrer', 'p'))) return;
