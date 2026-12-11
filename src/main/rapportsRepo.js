@@ -41,11 +41,12 @@ function normalizeFilters(type, raw = {}) {
   const organisme = ['TOUS', 'IPRES', 'CSS', 'IPM'].includes(raw.organisme) ? raw.organisme : 'TOUS';
   const vue = String(raw.vue || '');
   const etatPret = ['TOUS', 'ENCOURS', 'SOLDE'].includes(raw.etatPret) ? raw.etatPret : 'TOUS';
+  const seuil = Number.isFinite(Number(raw.seuil)) && Number(raw.seuil) >= 0 ? Number(raw.seuil) : 5;   // % de variation du net signalée
   return {
     annee, mois, moisDebut, moisFin, dateDebut, dateFin,
     employeId: optId(raw.employeId),
     categorie: optCode(raw.categorie),
-    statut, actif, organisme, vue, etatPret,
+    statut, actif, organisme, vue, etatPret, seuil,
   };
 }
 
@@ -275,7 +276,8 @@ async function queryPrets(db, f) {
            er.MontantPret, er.DureeMois, er.Montant, er.DateDebut, er.DateFin, er.Actif,
            (SELECT ISNULL(SUM(l.MontantRetenue), 0) FROM paie.LigneBulletin l
               JOIN paie.BulletinPaie b ON b.Id = l.BulletinId JOIN paie.PeriodePaie pp ON pp.Id = b.PeriodeId
-              WHERE b.EmployeId = er.EmployeId AND l.RubriqueId = er.RubriqueId AND ${FENETRE_PRET}) AS Rembourse,
+              WHERE b.EmployeId = er.EmployeId AND l.RubriqueId = er.RubriqueId AND ${FENETRE_PRET})
+             + (SELECT ISNULL(SUM(x.Montant), 0) FROM paie.RemboursementPret x WHERE x.EmployeRubriqueId = er.Id) AS Rembourse,
            (SELECT COUNT(*) FROM paie.LigneBulletin l
               JOIN paie.BulletinPaie b ON b.Id = l.BulletinId JOIN paie.PeriodePaie pp ON pp.Id = b.PeriodeId
               WHERE b.EmployeId = er.EmployeId AND l.RubriqueId = er.RubriqueId AND l.MontantRetenue > 0 AND ${FENETRE_PRET}) AS NbPayees
@@ -301,6 +303,46 @@ async function queryPrets(db, f) {
   return { prets, echeances };
 }
 
+/** Totaux par rubrique (gains, retenues, part patronale) sur une période. */
+const queryRubriques = (db, { annee, moisDebut, moisFin, employeId, categorie }) => db.query(`
+  SELECT ISNULL(r.Code, N'') AS Code, ISNULL(r.Libelle, MIN(l.Libelle)) AS Rubrique, ISNULL(r.Type, N'') AS Type, MIN(ISNULL(r.Ordre, 9999)) AS Ordre,
+         ISNULL(cr.CompteDebit, r.CompteComptable) AS Compte,
+         COUNT(DISTINCT b.EmployeId) AS NbAgents, COUNT(*) AS NbLignes,
+         SUM(l.MontantGain) AS Gains, SUM(l.MontantRetenue) AS Retenues, SUM(l.MontantPatronal) AS Patronal
+  FROM paie.LigneBulletin l
+  JOIN paie.BulletinPaie b ON b.Id = l.BulletinId
+  JOIN paie.PeriodePaie p ON p.Id = b.PeriodeId
+  LEFT JOIN paie.Rubrique r ON r.Id = l.RubriqueId
+  LEFT JOIN paie.CompteRubrique cr ON cr.RubriqueId = r.Id
+  OUTER APPLY (SELECT TOP 1 c.Categorie FROM paie.Contrat c WHERE c.EmployeId = b.EmployeId AND c.EstActif = 1 ORDER BY c.DateDebut DESC) k
+  WHERE p.Annee = @annee AND p.Mois BETWEEN @moisDebut AND @moisFin
+    AND (@emp IS NULL OR b.EmployeId = @emp) AND (@cat IS NULL OR k.Categorie = @cat)
+    AND (l.MontantGain <> 0 OR l.MontantRetenue <> 0 OR l.MontantPatronal <> 0)
+  GROUP BY r.Id, r.Code, r.Libelle, r.Type, ISNULL(cr.CompteDebit, r.CompteComptable), CASE WHEN r.Id IS NULL THEN l.Libelle END
+  ORDER BY MIN(ISNULL(r.Ordre, 9999)), ISNULL(r.Libelle, MIN(l.Libelle))`,
+{ annee, moisDebut, moisFin, emp: employeId, cat: categorie });
+
+/** Bulletins et lignes du mois et du mois précédent (comparaison). */
+async function queryEcarts(db, { annee, mois, employeId, categorie }) {
+  const prec = mois === 1 ? { a: annee - 1, m: 12 } : { a: annee, m: mois - 1 };
+  const prm = { a1: annee, m1: mois, a0: prec.a, m0: prec.m, emp: employeId, cat: categorie };
+  const filtre = `((p.Annee = @a1 AND p.Mois = @m1) OR (p.Annee = @a0 AND p.Mois = @m0))
+    AND (@emp IS NULL OR b.EmployeId = @emp) AND (@cat IS NULL OR k.Categorie = @cat)`;
+  const cat = 'OUTER APPLY (SELECT TOP 1 c.Categorie FROM paie.Contrat c WHERE c.EmployeId = b.EmployeId AND c.EstActif = 1 ORDER BY c.DateDebut DESC) k';
+  const bulletins = await db.query(`SELECT CASE WHEN p.Annee = @a1 AND p.Mois = @m1 THEN 1 ELSE 0 END AS Courant,
+      b.EmployeId, e.Matricule, e.Nom, e.Prenom, k.Categorie, b.Brut, b.BaseImposable, b.TotalCotisSalariales, b.ImpotRevenu, b.TRIMF, b.AutresRetenues, b.Net, b.CoutEmployeur
+    FROM paie.BulletinPaie b JOIN paie.PeriodePaie p ON p.Id = b.PeriodeId JOIN paie.Employe e ON e.Id = b.EmployeId ${cat}
+    WHERE ${filtre}`, prm);
+  const lignes = await db.query(`SELECT CASE WHEN p.Annee = @a1 AND p.Mois = @m1 THEN 1 ELSE 0 END AS Courant, b.EmployeId,
+      ISNULL(CAST(l.RubriqueId AS NVARCHAR(20)), l.Libelle) AS Cle, ISNULL(r.Libelle, l.Libelle) AS Rubrique,
+      SUM(l.MontantGain) AS Gain, SUM(l.MontantRetenue) AS Retenue
+    FROM paie.LigneBulletin l JOIN paie.BulletinPaie b ON b.Id = l.BulletinId JOIN paie.PeriodePaie p ON p.Id = b.PeriodeId
+    LEFT JOIN paie.Rubrique r ON r.Id = l.RubriqueId ${cat}
+    WHERE ${filtre} AND (r.Code IS NULL OR r.Code NOT LIKE N'IPRES%' AND r.Code NOT LIKE N'CSS%' AND r.Code NOT LIKE N'IPM%' AND r.Code NOT IN (N'IR', N'TRIMF', N'CFCE_PAT'))
+    GROUP BY CASE WHEN p.Annee = @a1 AND p.Mois = @m1 THEN 1 ELSE 0 END, b.EmployeId, ISNULL(CAST(l.RubriqueId AS NVARCHAR(20)), l.Libelle), ISNULL(r.Libelle, l.Libelle)`, prm);
+  return { bulletins, lignes, precedent: prec };
+}
+
 async function runReport(db, type, rawFilters = {}) {
   if (!REPORT_TYPES.includes(type)) throw new Error(`Type de rapport inconnu : ${type}`);
   const f = normalizeFilters(type, rawFilters);
@@ -314,6 +356,8 @@ async function runReport(db, type, rawFilters = {}) {
   else if (type === 'employes') raw = await queryEmployes(db, f);
   else if (type === 'conges') raw = await queryConges(db, f);
   else if (type === 'prets') raw = await queryPrets(db, f);
+  else if (type === 'rubriques') raw = await queryRubriques(db, f);
+  else if (type === 'ecarts') raw = await queryEcarts(db, f);
   return { report: buildReport(type, raw, f, meta), filters: f };
 }
 
@@ -321,5 +365,5 @@ const getEntreprise = async (db) => (await db.query('SELECT * FROM paie.Entrepri
 
 module.exports = {
   normalizeFilters, getFilterOptions, runReport, getEntreprise,
-  queryBulletinsPeriode, queryCotisations, queryImpots, queryDeclaration, queryEmployes, queryConges,
+  queryBulletinsPeriode, queryRubriques, queryEcarts, queryCotisations, queryImpots, queryDeclaration, queryEmployes, queryConges,
 };

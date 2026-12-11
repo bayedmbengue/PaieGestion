@@ -153,3 +153,24 @@ Rubriques de paie > **Montants par agent** : un agent par ligne, une rubrique pa
 ## 16. Version 1.6.0 : employés exclus d'un mois de paie
 
 Migration `sql/migration_13.sql` (appliquée au démarrage). Paie mensuelle > **Exclus du mois…** : un ou plusieurs employés, avec un motif (suspension du contrat, congé sans solde…), ne perçoivent pas de salaire ce mois-là ; aucun bulletin n'est calculé et un bulletin déjà calculé est supprimé. L'employé reste actif et revient le mois suivant. « Réintégrer » annule l'exclusion (puis « Recalculer »). Seule la période ouverte se modifie ; l'IR en cumul tient compte de ce mois sans revenu.
+
+## 17. Version 1.7.0 : sécurité (HTTPS, double authentification), contrôles et prêts
+
+Migration `sql/migration_14.sql` (appliquée au démarrage) : remboursements de prêts, colonnes de double authentification.
+
+### Double authentification
+- **Obligatoire pour les administrateurs** : à leur prochaine connexion, ils scannent un QR code avec Google Authenticator ou Microsoft Authenticator, saisissent le code, puis conservent 8 codes de secours (affichés une seule fois).
+- Ensuite, chaque connexion demande le mot de passe **et** le code à 6 chiffres (ou un code de secours). Un code ne sert qu'une fois ; ±30 s de décalage d'horloge tolérés.
+- Les autres utilisateurs peuvent l'activer (cadenas en haut à droite). Paramètres > Utilisateurs > « Réinit. 2FA » : téléphone perdu (un administrateur ne peut pas réinitialiser la sienne).
+- Seul administrateur, téléphone **et** codes de secours perdus : dans SSMS, `UPDATE paie.Utilisateur SET TotpActif = 0, TotpSecret = NULL, TotpCodesSecours = NULL, TotpDernierPas = NULL WHERE Login = N'identifiant';` puis réactivation à la connexion.
+
+### Mode réseau HTTPS (plusieurs postes)
+- Sur le serveur : `node server.js --reseau` (port 8443 ; `--port 9443` pour un autre). Les adresses à ouvrir depuis les postes s'affichent (`https://NOM-DU-SERVEUR:8443/`). Ouvrir le port dans le pare-feu Windows.
+- Chaque navigateur a sa propre session ; cookie `Secure`, HSTS ; noms d'hôte contrôlés ; la connexion SQL ne se configure que sur le serveur ou par un administrateur.
+- Certificat : celui de votre organisation dans `%PROGRAMDATA%\PaieGestion\reseau.json` (`{"certificat": "C:\\...\\paie.pfx", "motDePasse": "...", "noms": ["paie.mon-sfd.sn"]}`) ; sinon un certificat auto-signé est créé au premier lancement, avec un fichier `.cer` à installer sur les postes (Autorités de certification racines de confiance) pour supprimer l'avertissement.
+- Le mode poste (`node server.js` sans option) reste inchangé : 127.0.0.1 seulement, jeton de lancement.
+
+### Contrôles et états
+- Rapports > **Comparaison M-1** (et bouton « Écarts M-1 » de la paie) ; la clôture rappelle le nombre d'écarts.
+- Rapports > **Par rubrique** ; bulletins avec **cumuls de l'année**.
+- Prêts : **Échéancier** (Rubriques de paie > Affectations), **remboursement anticipé**, **solde**. La mensualité suit le reste dû.

@@ -16,6 +16,7 @@ const convention = require('./convention');
 const treizieme = require('./treizieme');
 const tableauRubriques = require('./tableauRubriques');
 const exclusions = require('./exclusions');
+const prets = require('./prets');
 const { calcParts } = require('./parts');
 const conges = require('./conges');
 const { bulletinsDocument } = require('./bulletin');
@@ -29,6 +30,8 @@ const PERMS = {
   LECTEUR: ['read'],
 };
 const MDP_A_CHANGER = 'Changement de mot de passe obligatoire : choisissez un nouveau mot de passe pour continuer.';
+const DFA_A_ACTIVER = 'Double authentification obligatoire pour les administrateurs : activez-la pour continuer.';
+const totp = require('./totp');
 /**
  * Fabrique la fonction de contrôle des droits à partir de l'utilisateur courant.
  * Ferme aussi la session après INACTIVITE_MS sans action, et bloque tout tant qu'un mot de passe imposé n'est pas changé.
@@ -41,6 +44,7 @@ function makeNeed(getUser, clearUser = () => {}, { idleMs = INACTIVITE_MS, now =
     if (u.vu && t - u.vu > idleMs) { clearUser(); throw new Error('Session expirée après 30 minutes d\'inactivité : reconnectez-vous.'); }
     u.vu = t;
     if (u.mustChange) throw new Error(MDP_A_CHANGER);
+    if (u.must2fa) throw new Error(DFA_A_ACTIVER);
     if (!(PERMS[u.role] || []).includes(perm)) throw new Error('Droits insuffisants pour cette action.');
   };
 }
@@ -51,6 +55,19 @@ const DUMMY = hashPassword('dummy-password-for-timing');
 function registerApi(handle, E) {
   // « db » suit toujours la connexion courante de l'hôte (elle change si l'on reconfigure SQL Server)
   const db = new Proxy({}, { get: (_, k) => { const d = E.db(); const v = d[k]; return typeof v === 'function' ? v.bind(d) : v; } });
+
+  // État propre à la session de connexion (navigateur : une par poste ; application de bureau : une seule)
+  const localSes = {};
+  const ses = () => (E.session ? E.session() : localSes);
+  const PENDING_MS = 5 * 60 * 1000;
+  const ouvrirSession = async (u, via) => {
+    E.setUser({ id: u.Id, login: u.Login, nom: u.NomComplet, role: u.Role, mustChange: !!u.DoitChangerMdp,
+      // double authentification obligatoire pour les administrateurs
+      must2fa: u.Role === 'ADMIN' && !u.TotpActif, dfa: !!u.TotpActif, vu: Date.now() });
+    await db.query('UPDATE paie.Utilisateur SET DernierLogin = SYSDATETIME() WHERE Id = @id', { id: u.Id });
+    await repo.audit(db, E.user(), 'CONNEXION', 'Utilisateur', u.Id, via || null);
+    return E.user();
+  };
 
   // ───────────────────────── Authentification ─────────────────────────
   handle('auth:status', null, async () => ({ needsAdmin: await repo.needsAdmin(db), user: E.user() }));
@@ -69,7 +86,7 @@ function registerApi(handle, E) {
       await repo.audit(db, null, 'CONNEXION_BLOQUEE', 'Utilisateur', null, `login=${loginTxt}`);
       throw new Error(`Connexion bloquée après ${BLOCAGE.echecs} essais incorrects. Réessayez dans ${BLOCAGE.minutes} minutes, ou demandez à un administrateur de débloquer le compte.`);
     }
-    const u = (await db.query(`SELECT u.Id, u.Login, u.NomComplet, u.MotDePasseHash, u.Sel, u.Actif, u.DoitChangerMdp, r.Code AS Role
+    const u = (await db.query(`SELECT u.Id, u.Login, u.NomComplet, u.MotDePasseHash, u.Sel, u.Actif, u.DoitChangerMdp, u.TotpActif, r.Code AS Role
       FROM paie.Utilisateur u JOIN paie.Role r ON r.Id = u.RoleId WHERE u.Login = @l`, { l: String(login || '') }))[0];
     const ref = u || { MotDePasseHash: DUMMY.hash, Sel: DUMMY.salt };      // temps constant même si l'identifiant n'existe pas
     const good = verifyPassword(password, ref.MotDePasseHash, ref.Sel) && u && u.Actif;
@@ -79,10 +96,97 @@ function registerApi(handle, E) {
       throw new Error('Identifiant ou mot de passe incorrect.');
     }
     throttle.ok(key);
-    E.setUser({ id: u.Id, login: u.Login, nom: u.NomComplet, role: u.Role, mustChange: !!u.DoitChangerMdp, vu: Date.now() });
-    await db.query('UPDATE paie.Utilisateur SET DernierLogin = SYSDATETIME() WHERE Id = @id', { id: u.Id });
-    await repo.audit(db, E.user(), 'CONNEXION', 'Utilisateur', u.Id, null);
-    return E.user();
+    if (u.TotpActif) {
+      // mot de passe correct : le code de l'application d'authentification est encore demandé
+      E.setUser(null);
+      ses().pending = { u, at: Date.now(), essais: 0 };
+      return { deuxFacteurs: true, login: u.Login };
+    }
+    return ouvrirSession(u);
+  });
+
+  /** Second facteur : code à 6 chiffres de l'application, ou code de secours « XXXX-XXXX ». */
+  handle('auth:verify2fa', null, async ({ code } = {}) => {
+    const p = ses().pending;
+    if (!p || Date.now() - p.at > PENDING_MS) { ses().pending = null; throw new Error('Délai dépassé : saisissez de nouveau votre identifiant et votre mot de passe.'); }
+    const key = `2fa:${String(p.u.Login).toLowerCase()}`;
+    throttle.check(key);
+    const r = (await db.query('SELECT TotpSecret, TotpActif, TotpDernierPas, TotpCodesSecours FROM paie.Utilisateur WHERE Id = @id', { id: p.u.Id }))[0];
+    const saisi = String(code || '').trim();
+    let via = null;
+    if (/^\d{6}$/.test(saisi.replace(/\s/g, ''))) {
+      const pas = r && r.TotpActif ? totp.verifier(r.TotpSecret, saisi, { dernierPas: r.TotpDernierPas }) : null;
+      if (pas != null) { await db.query('UPDATE paie.Utilisateur SET TotpDernierPas = @p WHERE Id = @id', { p: pas, id: p.u.Id }); via = 'double authentification'; }
+    } else if (r && r.TotpActif) {
+      const reste = totp.utiliserSecours(r.TotpCodesSecours, saisi);
+      if (reste != null) { await db.query('UPDATE paie.Utilisateur SET TotpCodesSecours = @c WHERE Id = @id', { c: reste, id: p.u.Id }); via = `code de secours (${reste ? reste.split(';').length : 0} restant(s))`; }
+    }
+    if (!via) {
+      throttle.fail(key); p.essais += 1;
+      await repo.audit(db, { id: p.u.Id }, 'ECHEC_CONNEXION', 'Utilisateur', p.u.Id, `login=${p.u.Login} (code de double authentification)`);
+      if (p.essais >= 5) { ses().pending = null; throw new Error('Trop de codes incorrects : reconnectez-vous.'); }
+      throw new Error("Code incorrect ou expiré. Saisissez le code affiché maintenant dans l'application d'authentification.");
+    }
+    throttle.ok(key); ses().pending = null;
+    return ouvrirSession(p.u, via);
+  });
+
+  /** Activation : nouveau secret (pas encore enregistré) à scanner dans l'application. */
+  handle('auth:totpStart', null, async () => {
+    const u = E.user();
+    if (!u) throw new Error('Session expirée : reconnectez-vous.');
+    const secret = totp.genererSecret();
+    ses().enrol = { secret, at: Date.now(), userId: u.id };
+    const ent = (await db.query('SELECT Nom FROM paie.Entreprise WHERE Id = 1').catch(() => []))[0];
+    return { secret, uri: totp.uri(secret, u.login, ent && ent.Nom ? `PaieGestion (${ent.Nom})` : 'PaieGestion') };
+  });
+
+  /** Confirmation par un premier code : la double authentification est activée ; codes de secours remis une fois. */
+  handle('auth:totpConfirm', null, async ({ code } = {}) => {
+    const u = E.user(); const en = ses().enrol;
+    if (!u || !en || en.userId !== u.id || Date.now() - en.at > 15 * 60 * 1000) throw new Error("Recommencez l'activation : le délai est dépassé.");
+    const pas = totp.verifier(en.secret, code);
+    if (pas == null) throw new Error("Code incorrect : vérifiez que l'heure du téléphone est juste et saisissez le code affiché maintenant.");
+    const sec = totp.codesSecours();
+    await db.query(`UPDATE paie.Utilisateur SET TotpSecret = @s, TotpActif = 1, TotpDernierPas = @p, TotpCodesSecours = @c WHERE Id = @id`,
+      { s: en.secret, p: pas, c: sec.stockage, id: u.id });
+    ses().enrol = null; u.must2fa = false; u.dfa = true; u.vu = Date.now();
+    await repo.audit(db, u, 'ACTIVATION_2FA', 'Utilisateur', u.id, null);
+    return { user: u, codes: sec.codes };
+  });
+
+  /** État de sa propre double authentification. */
+  handle('auth:totpStatus', null, async () => {
+    const u = E.user();
+    if (!u) throw new Error('Session expirée : reconnectez-vous.');
+    const r = (await db.query('SELECT TotpActif, TotpCodesSecours FROM paie.Utilisateur WHERE Id = @id', { id: u.id }))[0] || {};
+    return { actif: !!r.TotpActif, obligatoire: u.role === 'ADMIN', secoursRestants: String(r.TotpCodesSecours || '').split(';').filter(Boolean).length };
+  });
+
+  /** Nouveaux codes de secours (les anciens deviennent inutilisables), sur présentation d'un code valide. */
+  handle('auth:totpNewCodes', null, async ({ code } = {}) => {
+    const u = E.user();
+    if (!u) throw new Error('Session expirée : reconnectez-vous.');
+    const r = (await db.query('SELECT TotpSecret, TotpActif, TotpDernierPas FROM paie.Utilisateur WHERE Id = @id', { id: u.id }))[0];
+    const pas = r && r.TotpActif ? totp.verifier(r.TotpSecret, code, { dernierPas: r.TotpDernierPas }) : null;
+    if (pas == null) throw new Error("Code incorrect : saisissez le code affiché dans l'application d'authentification.");
+    const sec = totp.codesSecours();
+    await db.query('UPDATE paie.Utilisateur SET TotpCodesSecours = @c, TotpDernierPas = @p WHERE Id = @id', { c: sec.stockage, p: pas, id: u.id });
+    await repo.audit(db, u, 'CODES_SECOURS_2FA', 'Utilisateur', u.id, null);
+    return { codes: sec.codes };
+  });
+
+  /** Désactivation par l'utilisateur lui-même (pas pour un administrateur : elle est obligatoire). */
+  handle('auth:totpDisable', null, async ({ code } = {}) => {
+    const u = E.user();
+    if (!u) throw new Error('Session expirée : reconnectez-vous.');
+    if (u.role === 'ADMIN') throw new Error('La double authentification est obligatoire pour les administrateurs.');
+    const r = (await db.query('SELECT TotpSecret, TotpActif, TotpDernierPas FROM paie.Utilisateur WHERE Id = @id', { id: u.id }))[0];
+    if (!r || !r.TotpActif || totp.verifier(r.TotpSecret, code, { dernierPas: r.TotpDernierPas }) == null) throw new Error('Code incorrect.');
+    await db.query('UPDATE paie.Utilisateur SET TotpActif = 0, TotpSecret = NULL, TotpCodesSecours = NULL, TotpDernierPas = NULL WHERE Id = @id', { id: u.id });
+    u.dfa = false;
+    await repo.audit(db, u, 'DESACTIVATION_2FA', 'Utilisateur', u.id, null);
+    return true;
   });
 
   /** Changement de son propre mot de passe (aussi quand il est imposé : aucun autre droit n'est demandé). */
@@ -94,7 +198,7 @@ function registerApi(handle, E) {
     return E.user();
   });
 
-  handle('auth:logout', null, async () => { E.setUser(null); return true; });
+  handle('auth:logout', null, async () => { E.setUser(null); ses().pending = null; ses().enrol = null; return true; });
 
   // ───────────────────────── Données ─────────────────────────
   handle('emp:list', 'read', () => repo.listEmployes(db));
@@ -108,6 +212,9 @@ function registerApi(handle, E) {
   handle('emprub:save', 'write', (d) => repo.saveEmployeRubrique(db, d, E.user()));
   handle('emprub:close', 'write', (id, dateFin) => repo.closeEmployeRubrique(db, Number(id), dateFin, E.user()));
   handle('emprub:delete', 'write', (id) => repo.deleteEmployeRubrique(db, Number(id), E.user()));
+  handle('pret:detail', 'read', (id) => prets.detail(db, Number(id)));
+  handle('pret:rembourser', 'paie', (d) => prets.rembourser(db, d || {}, E.user()));
+  handle('pret:annuler', 'paie', (id) => prets.annulerRemboursement(db, Number(id), E.user()));
   handle('excl:list', 'read', (periodeId) => exclusions.lister((t, x) => db.query(t, x), periodeId));
   handle('excl:add', 'paie', (d) => exclusions.exclure(db, d || {}, E.user()));
   handle('excl:remove', 'paie', (d) => exclusions.reintegrer(db, d || {}, E.user()));
@@ -289,6 +396,14 @@ function registerApi(handle, E) {
   handle('users:setActive', 'admin', (id, actif) => repo.setUserActive(db, Number(id), !!actif, E.user()));
   handle('users:resetPassword', 'admin', (id, pw) => repo.resetPassword(db, Number(id), pw, E.user()));
   handle('users:unlock', 'admin', (id) => repo.debloquerUtilisateur(db, Number(id), E.user()));
+  /** Téléphone perdu : l'utilisateur devra réactiver la double authentification à sa prochaine connexion (admin). */
+  handle('users:reset2fa', 'admin', async (id) => {
+    const n = Number(id);
+    if (E.user() && E.user().id === n) throw new Error("Vous ne pouvez pas réinitialiser votre propre double authentification : demandez-le à un autre administrateur.");
+    await db.query('UPDATE paie.Utilisateur SET TotpActif = 0, TotpSecret = NULL, TotpCodesSecours = NULL, TotpDernierPas = NULL WHERE Id = @id', { id: n });
+    await repo.audit(db, E.user(), 'REINITIALISATION_2FA', 'Utilisateur', n, null);
+    return true;
+  });
 
   // ── Journal d'audit (administrateur)
   handle('audit:list', 'admin', (f) => repo.listAudit(db, f || {}));
@@ -321,4 +436,5 @@ function registerApi(handle, E) {
   });
 }
 
-module.exports = { registerApi, makeNeed, PERMS };
+module.exports = {
+  DFA_A_ACTIVER, registerApi, makeNeed, PERMS };

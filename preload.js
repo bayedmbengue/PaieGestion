@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const CHANNELS = new Set([
   'auth:status', 'auth:createAdmin', 'auth:login', 'auth:logout', 'auth:changePassword',
+  'auth:verify2fa', 'auth:totpStart', 'auth:totpConfirm', 'auth:totpStatus', 'auth:totpNewCodes', 'auth:totpDisable', 'users:reset2fa',
   'emp:list', 'emp:get', 'emp:save', 'emp:deactivate', 'emp:parts',
   'rub:list', 'rub:all', 'rub:save', 'emprub:list', 'emprub:save', 'emprub:close', 'emprub:delete',
   'per:get', 'per:open', 'per:close', 'per:archive', 'per:ouverte', 'per:reopen', 'var:list', 'var:save', 'var:delete', 'pres:list', 'pres:save', 'pres:delete', 'cumul:list', 'cumul:save', 'cumul:delete', 'cumul:import',
@@ -11,7 +12,7 @@ const CHANNELS = new Set([
   'params:list', 'params:save', 'params:delete', 'ent:get', 'ent:save',
   'users:list', 'users:create', 'users:setActive', 'users:resetPassword', 'users:unlock',
   'audit:list', 'audit:csv', 'backup:state', 'backup:setFolder', 'backup:run', 'backup:restoreScript', 'backup:reminder', 'diag:run', 'params:aValider',
-  'excl:list', 'excl:add', 'excl:remove', 'emprub:tableau', 'emprub:tableauMaj', 'treiz:detail', 'treiz:save', 'conv:detail', 'conv:choisir', 'conv:regle', 'conv:verifier', 'conv:grille', 'conv:grilleSuppr', 'conv:regleSuppr',
+  'pret:detail', 'pret:rembourser', 'pret:annuler', 'excl:list', 'excl:add', 'excl:remove', 'emprub:tableau', 'emprub:tableauMaj', 'treiz:detail', 'treiz:save', 'conv:detail', 'conv:choisir', 'conv:regle', 'conv:verifier', 'conv:grille', 'conv:grilleSuppr', 'conv:regleSuppr',
   'contrat:rappel', 'contrat:rappelAppliquer', 'acompte:list', 'acompte:save', 'acompte:delete', 'acompte:recu', 'simu:netBrut', 'import:modele', 'import:colonnes', 'import:analyser', 'import:executer',
   'cat:list', 'cat:save',
   'conge:types', 'conge:typeSave', 'conge:list', 'conge:jours', 'conge:save', 'conge:statut', 'conge:delete', 'conge:soldes', 'conge:soldeInit',

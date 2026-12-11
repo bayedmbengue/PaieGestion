@@ -13,7 +13,7 @@ test('le script SQL fournit toutes les rubriques utilisées par le calcul', () =
   for (const c of RUB) assert.ok(schema.includes(`N'${c}'`), `rubrique absente du script : ${c}`);
 });
 
-function fakeDb(cumulsPrec = [], employe = {}, lignesUnion = null, presences = [], reprises = []) {
+function fakeDb(cumulsPrec = [], employe = {}, lignesUnion = null, presences = [], reprises = [], retenuesPrets = [], rembsPrets = []) {
   const inserted = { bulletins: [], lignes: [] };
   const queries = [];
   const params = [['IPRES_RG_SAL', 5.6], ['IPRES_RG_PAT', 8.4], ['IPRES_RG_PLAFOND', 432000], ['IPRES_RCC_SAL', 2.4], ['IPRES_RCC_PAT', 3.6],
@@ -43,6 +43,8 @@ function fakeDb(cumulsPrec = [], employe = {}, lignesUnion = null, presences = [
     if (/INSERT INTO paie\.LigneBulletin/.test(sql)) { inserted.lignes.push(p); return []; }
     if (/SELECT ConventionCode, PrimeAncienneteAuto FROM paie\.Entreprise/.test(sql)) return [{ ConventionCode: null, PrimeAncienneteAuto: false }];
     if (/FROM paie\.Acompte/.test(sql)) return [];
+    if (/SELECT er\.Id, ISNULL\(SUM\(l\.MontantRetenue\), 0\) AS r/.test(sql)) return retenuesPrets;
+    if (/FROM paie\.RemboursementPret/.test(sql)) return rembsPrets;
     throw new Error('Requête inattendue : ' + sql.slice(0, 80));
   };
   return {
@@ -112,6 +114,30 @@ test('prêt échelonné : aucune retenue avant le mois de début ni après la de
     await repo.calculerPeriode(db, 1, { id: 1 });
     assert.ok(!db.inserted.lignes.some((x) => /Remboursement prêt/.test(x.l)), `retenue inattendue pour un prêt débutant le ${debut}`);
   }
+});
+
+test('prêt : la mensualité tient compte du reste dû (mois sauté rattrapé à la fin, remboursement anticipé, prêt soldé)', async () => {
+  const P = (debut, extra) => pret(debut, { AffectationId: 5, ...extra });
+  // 12e et dernier mois (début déc. 2025) : 10 mensualités seulement retenues (un mois sauté) → tout le reste
+  let db = fakeDb([], {}, [P('2025-12-01')], [], [], [{ Id: 5, r: 83333 * 10 }]);
+  await repo.calculerPeriode(db, 1, { id: 1 });
+  assert.equal(db.inserted.lignes.find((x) => /prêt/.test(x.l)).ret, 1000000 - 833330);
+  // remboursement anticipé de 500 000 en novembre, option « durée » : mensualité inchangée
+  db = fakeDb([], {}, [P('2026-10-01')], [], [], [{ Id: 5, r: 83333 }], [{ EmployeRubriqueId: 5, DateOperation: '2026-11-05', Montant: 500000, Option_: 'DUREE' }]);
+  await repo.calculerPeriode(db, 1, { id: 1 });
+  assert.equal(db.inserted.lignes.find((x) => /prêt/.test(x.l)).ret, 83333);
+  // même remboursement, option « mensualité » : reste 416 667 sur 11 mois → 37 879
+  db = fakeDb([], {}, [P('2026-10-01')], [], [], [{ Id: 5, r: 83333 }], [{ EmployeRubriqueId: 5, DateOperation: '2026-11-05', Montant: 500000, Option_: 'MENSUALITE' }]);
+  await repo.calculerPeriode(db, 1, { id: 1 });
+  assert.equal(db.inserted.lignes.find((x) => /prêt/.test(x.l)).ret, Math.ceil(416667 / 11));
+  // prêt soldé en novembre : plus de retenue
+  db = fakeDb([], {}, [P('2026-10-01')], [], [], [{ Id: 5, r: 83333 }], [{ EmployeRubriqueId: 5, DateOperation: '2026-11-02', Montant: 916667, Option_: 'DUREE' }]);
+  await repo.calculerPeriode(db, 1, { id: 1 });
+  assert.ok(!db.inserted.lignes.some((x) => /prêt/.test(x.l)));
+  // remboursement daté du mois suivant : sans effet sur novembre
+  db = fakeDb([], {}, [P('2026-10-01')], [], [], [{ Id: 5, r: 83333 }], [{ EmployeRubriqueId: 5, DateOperation: '2026-12-01', Montant: 916667, Option_: 'DUREE' }]);
+  await repo.calculerPeriode(db, 1, { id: 1 });
+  assert.equal(db.inserted.lignes.find((x) => /prêt/.test(x.l)).ret, 83333);
 });
 
 test('retenue sur le brut imposable : l\'IR du mois est plus faible que pour une retenue sur le net', async () => {

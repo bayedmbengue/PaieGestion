@@ -31,6 +31,9 @@ function fakeDb({ cloturee = false, nbBulletins = 2, versionExistante = 0 } = {}
     if (/FROM paie\.ArchiveBulletin\s+WHERE PeriodeId=@p AND Version=@v/.test(sql)) {
       return archives.filter((a) => a.v === p.v && (p.e == null || a.e === p.e)).map((a) => ({ EmployeId: a.e, Matricule: a.m, NomComplet: a.n, Html: a.h, Empreinte: a.x }));
     }
+    // cumuls annuels (getBulletins) : le bulletin du mois seul
+    if (/SUM\(b\.Brut\) AS Brut/.test(sql)) return [{ EmployeId: 1, n: 1, Brut: 300000, BaseImposable: 300000, Cot: 20000, IR: 15000, TRIMF: 1000, Net: 264000 }];
+    if (/FROM paie\.CumulAnterieur/.test(sql)) return [];
     // soldes de congés (getBulletins) : aucun
     if (/paie\.Conge|SoldeConges|DateEmbauche|FROM paie\.Employe/.test(sql)) return [];
     if (/CONGE_JOURS_PAR_MOIS/.test(sql)) return [{ Valeur: 2 }];

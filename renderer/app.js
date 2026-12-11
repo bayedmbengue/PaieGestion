@@ -63,10 +63,11 @@ function openModal({ title, body, wide, buttons = [], onOpen }) {
   if (onOpen) onOpen($('.db', m));
 }
 const cancelBtn = { label: 'Fermer', onClick: () => true };
-function confirmBox(message, label = 'Confirmer', cls = 'p') {
+/** Demande de confirmation ; `html` : message déjà composé en HTML sûr (pas de donnée saisie non échappée). */
+function confirmBox(message, label = 'Confirmer', cls = 'p', html = false) {
   return new Promise((resolve) => {
     openModal({
-      title: 'Confirmation', body: `<p style="line-height:1.5">${esc(message)}</p>`,
+      title: 'Confirmation', body: `<p style="line-height:1.5">${html ? message : esc(message)}</p>`,
       buttons: [{ label: 'Annuler', onClick: () => { resolve(false); return true; } }, { label, cls, onClick: () => { resolve(true); return true; } }],
     });
     $('[data-x]').onclick = () => { closeModal(); resolve(false); };
@@ -126,10 +127,119 @@ function showLogin(needsAdmin, msg) {
         if (d.password !== d.password2) throw new Error('Les deux mots de passe ne correspondent pas.');
         await api('auth:createAdmin', { Login: d.login, NomComplet: d.nom, Password: d.password });
       }
-      state.user = await api('auth:login', { login: d.login, password: d.password });
-      if (state.user.mustChange) showForcedChange(d.password); else showApp();
+      const r = await api('auth:login', { login: d.login, password: d.password });
+      if (r && r.deuxFacteurs) { showCode2fa(r.login); return; }
+      state.user = r;
+      suiteConnexion(d.password);
     } catch (e) { err(e.message); btn.disabled = false; }
   };
+}
+
+/** Après le mot de passe : changement imposé, puis activation imposée de la double authentification, puis l'application. */
+function suiteConnexion(ancienMdp) {
+  if (state.user.mustChange) showForcedChange(ancienMdp);
+  else if (state.user.must2fa) showActivation2fa();
+  else showApp();
+}
+
+/** Deuxième étape de la connexion : code de l'application d'authentification (ou code de secours). */
+function showCode2fa(login) {
+  $('#root').innerHTML = `<div class="login solo"><form id="tf" class="card" autocomplete="off">
+    <h1>Code de vérification</h1>
+    <p>Ouvrez l'application d'authentification de votre téléphone et saisissez le code à 6 chiffres affiché pour PaieGestion (${esc(login)}).</p>
+    ${inp('Code', 'code', '', 'text', 'required autofocus inputmode="numeric" autocomplete="one-time-code" maxlength="9" style="font-size:22px;letter-spacing:4px;text-align:center"')}
+    <p class="hint">Téléphone perdu ? Saisissez un de vos codes de secours (format XXXX-XXXX).</p>
+    <div id="tmsg"></div>
+    <div class="row"><button class="p" type="submit">Valider</button></div>
+    <p class="dbinfo"><a href="#" id="tf-out">Revenir à l'identifiant</a></p>
+  </form></div>`;
+  $('#tf-out').onclick = guard(async (ev) => { ev.preventDefault(); await api('auth:logout'); showLogin(false); });
+  $('#tf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = $('button[type=submit]', ev.target); btn.disabled = true;
+    try {
+      state.user = await api('auth:verify2fa', { code: formData(ev.target).code });
+      suiteConnexion();
+    } catch (e) {
+      $('#tmsg').innerHTML = `<div class="msg">${esc(e.message)}</div>`; btn.disabled = false;
+      if (/reconnectez-vous|Délai dépassé/.test(e.message)) setTimeout(() => showLogin(false, e.message), 1500);
+    }
+  };
+}
+
+/** QR code (SVG) d'une adresse otpauth://, dessiné localement (aucun service extérieur). */
+function qrSvg(texte) {
+  if (typeof qrcode !== 'function') return '';
+  const q = qrcode(0, 'M'); q.addData(texte); q.make();
+  return q.createSvgTag({ cellSize: 5, margin: 3, scalable: true });
+}
+const secretLisible = (s) => String(s).replace(/(.{4})/g, '$1 ').trim();
+
+/** Écran d'activation (obligatoire pour un administrateur à sa connexion). */
+async function showActivation2fa(depuisCompte = false) {
+  const st = await api('auth:totpStart');
+  const corps = `
+    <ol class="etapes" style="padding-left:18px;line-height:1.6;margin:8px 0 12px">
+      <li>Installez sur votre téléphone une application d'authentification : <b>Google Authenticator</b> ou <b>Microsoft Authenticator</b> (gratuites).</li>
+      <li>Dans l'application, choisissez « Ajouter un compte » puis <b>scannez ce QR code</b>.</li>
+      <li>Saisissez ci-dessous le code à 6 chiffres que l'application affiche.</li></ol>
+    <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+      <div style="width:190px;height:190px;background:#fff;border:1px solid #DCE5E1;border-radius:8px">${qrSvg(st.uri)}</div>
+      <div style="flex:1;min-width:200px"><p class="muted" style="margin:0 0 4px">Impossible de scanner ? Saisissez cette clé dans l'application (type « basé sur l'heure ») :</p>
+        <code style="font-size:15px;letter-spacing:1px;word-break:break-all">${esc(secretLisible(st.secret))}</code></div></div>
+    <form id="af" autocomplete="off" style="margin-top:12px">${inp('Code affiché dans l\'application', 'code', '', 'text', 'required inputmode="numeric" autocomplete="one-time-code" maxlength="7" style="font-size:20px;letter-spacing:4px;text-align:center;max-width:220px"')}<div id="amsg"></div></form>`;
+  const confirmer = async () => {
+    const r = await api('auth:totpConfirm', { code: $('#af').code.value });
+    state.user = r.user;
+    montrerCodesSecours(r.codes, () => (depuisCompte ? true : (showApp(), true)));
+  };
+  if (depuisCompte) {
+    openModal({ title: 'Activer la double authentification', wide: true, body: corps,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Activer', cls: 'p', onClick: async () => { await confirmer(); return false; } }] });
+    return;
+  }
+  $('#root').innerHTML = `<div class="login solo"><div class="card" style="max-width:620px">
+    <h1>Double authentification</h1>
+    <p>Pour protéger les données de paie, les administrateurs se connectent avec leur mot de passe <b>et</b> un code à usage unique affiché sur leur téléphone. Activez-la pour continuer (une seule fois).</p>
+    ${corps}
+    <div class="row"><button class="p" id="aok">Activer et continuer</button></div>
+    <p class="dbinfo"><a href="#" id="af-out">Se déconnecter</a></p></div></div>`;
+  $('#af').onsubmit = (ev) => { ev.preventDefault(); $('#aok').click(); };
+  $('#aok').onclick = async () => {
+    $('#aok').disabled = true;
+    try { await confirmer(); } catch (e) { $('#amsg').innerHTML = `<div class="msg">${esc(e.message)}</div>`; $('#aok').disabled = false; }
+  };
+  $('#af-out').onclick = guard(async (ev) => { ev.preventDefault(); await api('auth:logout'); state.user = null; showLogin(false); });
+}
+
+/** Codes de secours : montrés une seule fois, à imprimer ou recopier. */
+function montrerCodesSecours(codes, ensuite) {
+  openModal({ title: 'Vos codes de secours', wide: true,
+    body: `<p style="margin-top:0">Conservez ces <b>8 codes</b> en lieu sûr (imprimés, dans un coffre). Chacun permet <b>une</b> connexion si vous perdez votre téléphone. Ils ne seront plus affichés.</p>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;font:600 16px/1.2 monospace;margin:10px 0">${codes.map((c) => `<div style="padding:8px;border:1px solid #DCE5E1;border-radius:6px;text-align:center">${esc(c)}</div>`).join('')}</div>
+      <label class="f chk"><input type="checkbox" id="cs_ok"> <span>J'ai conservé ces codes</span></label>`,
+    buttons: [
+      { label: 'Imprimer', onClick: () => { const w = window.open('', '_blank'); if (w) { w.document.write(`<pre style="font:16px monospace">PaieGestion — codes de secours (${esc(state.user.login)})\n\n${codes.join('\n')}</pre>`); w.document.close(); w.print(); } return false; } },
+      { label: 'Copier', onClick: async () => { try { await navigator.clipboard.writeText(codes.join('\n')); toast('Codes copiés.'); } catch (e) { toast('Copie impossible : recopiez-les.', 'warn'); } return false; } },
+      { label: 'Continuer', cls: 'p', onClick: () => { if (!$('#cs_ok').checked) { toast('Cochez « J\'ai conservé ces codes ».', 'warn'); return false; } return ensuite(); } },
+    ] });
+}
+
+/** « Double authentification » de son compte (menu de l'utilisateur). */
+async function openMa2fa() {
+  const st = await api('auth:totpStatus');
+  openModal({ title: 'Double authentification', wide: true,
+    body: st.actif
+      ? `<p style="margin-top:0"><span class="badge ok">Activée</span> La connexion demande votre mot de passe et le code de votre application d'authentification.</p>
+         <p>Codes de secours restants : <b>${st.secoursRestants}</b>${st.secoursRestants <= 2 ? ' <span class="badge warn">à renouveler</span>' : ''}.</p>
+         <form id="tsf" autocomplete="off">${inp('Code actuel de l\'application (pour confirmer)', 'code', '', 'text', 'inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="max-width:220px"')}</form>
+         ${st.obligatoire ? '<p class="muted">Obligatoire pour les administrateurs : elle ne peut pas être désactivée. Nouveau téléphone : demandez à un autre administrateur de la réinitialiser, puis activez-la de nouveau.</p>' : ''}`
+      : `<p style="margin-top:0"><span class="badge">Non activée</span> Ajoutez un code à usage unique, affiché sur votre téléphone, à votre mot de passe : votre compte reste protégé même si votre mot de passe est découvert.</p>`,
+    buttons: st.actif
+      ? [{ label: 'Nouveaux codes de secours', onClick: async () => { const r = await api('auth:totpNewCodes', { code: $('#tsf').code.value }); montrerCodesSecours(r.codes, () => true); return false; } }]
+        .concat(st.obligatoire ? [] : [{ label: 'Désactiver', cls: 'd', onClick: async () => { await api('auth:totpDisable', { code: $('#tsf').code.value }); toast('Double authentification désactivée.'); return true; } }])
+        .concat([{ label: 'Fermer', cls: 'p', onClick: () => true }])
+      : [{ label: 'Fermer', onClick: () => true }, { label: 'Activer', cls: 'p', onClick: () => { showActivation2fa(true); return false; } }] });
 }
 
 const REGLE_MDP = '8 caractères au moins, avec au moins une lettre et un chiffre, sans votre identifiant.';
@@ -171,7 +281,7 @@ function showForcedChange(ancienConnu) {
       verifierNouveauMdp(d.nouveau, d.confirmation);
       state.user = await api('auth:changePassword', { ancien: ancienConnu || d.ancien, nouveau: d.nouveau });
       toast('Mot de passe enregistré.');
-      showApp();
+      if (state.user.must2fa) showActivation2fa(); else showApp();
     } catch (e) { $('#cmsg').innerHTML = `<div class="msg">${esc(e.message)}</div>`; btn.disabled = false; }
   };
 }
@@ -237,11 +347,13 @@ function showApp() {
       <nav class="navlist" aria-label="Menu principal">${nav}</nav>
       <div class="foot">${icon('db', 14)}<span>${esc(state.info.database)} · ${esc(state.info.server)}<br>Version ${esc(state.info.version)} · <a href="#" id="nouv">Nouveautés</a></span></div></aside>
     <div class="content"><header class="top"><div class="crumb" id="crumb"></div><span class="sp"></span>
+      <button id="ma2fa" class="s ghost" title="Double authentification">${icon('lock', 16)}</button>
       <button class="who" id="moi" title="Changer mon mot de passe"><span class="avatar">${esc(initials(state.user.nom))}</span><span><b>${esc(state.user.nom)}</b><small>${esc(ROLE_LABEL[state.user.role] || state.user.role)}</small></span></button>
       <button id="logout" class="s ghost" title="Se déconnecter">${icon('logout', 16)} Déconnexion</button></header>
       <main id="page"></main></div></div>`;
   document.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(b.dataset.page); });
   $('#moi').onclick = openMonMotDePasse;
+  $('#ma2fa').onclick = guard(openMa2fa);
   $('#nouv').onclick = (ev) => { ev.preventDefault(); openNouveautes(); };
   $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; state.page = 'accueil'; showLogin(false); });
   go(state.page);
@@ -528,6 +640,14 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.7.0', 'Décembre 2026', [
+    "Double authentification (code à 6 chiffres d'une application sur téléphone) : obligatoire pour les administrateurs, possible pour les autres ; 8 codes de secours ; réinitialisation par un autre administrateur.",
+    "Mode réseau HTTPS : « node server.js --reseau » sert PaieGestion à plusieurs postes, chacun avec sa session (certificat de l'organisation ou auto-signé).",
+    "Rapports > « Comparaison M-1 » : agents dont le net varie (5 % par défaut), nouveaux, sans bulletin, rubriques qui changent ; rappel avant la clôture.",
+    "Rapports > « Par rubrique » : totaux des gains, retenues et parts patronales par rubrique, avec le compte comptable.",
+    "Bulletin : cumuls de l'année (brut, imposable, cotisations, IR, TRIMF, net), reprise des cumuls comprise.",
+    "Prêts : échéancier (retenues passées et à venir, reste dû), remboursement anticipé (durée raccourcie ou mensualité réduite), solde du prêt ; un mois sans retenue est rattrapé.",
+  ]],
   ['1.6.0', 'Décembre 2026', [
     "Paie mensuelle > « Exclus du mois… » (ou « Exclure » sur la ligne d'un agent) : un employé exclu ne perçoit pas de salaire ce mois-là, aucun bulletin n'est calculé ; motif obligatoire, réintégration possible.",
     "Import du tableau des montants : plus d'erreur « affectation active existe déjà » ; chaque changement enregistré d'un seul tenant.",
@@ -723,7 +843,7 @@ async function pagePaie() {
   $('#page').innerHTML = `<div class="bar"><h2>Paie mensuelle</h2>
     <select id="mois">${MOIS.map((m, i) => `<option value="${i + 1}" ${i + 1 === state.mois ? 'selected' : ''}>${m}</option>`).join('')}</select>
     <input id="annee" type="number" value="${state.annee}" min="2000" max="2100"><span id="statut"></span><span class="sp"></span>
-    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="exclus">Exclus du mois…</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
+    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="exclus">Exclus du mois…</button><button id="ecarts">Écarts M-1</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
     <button id="acomptes">Acomptes</button>${can('export') ? '<button id="pdf">Bulletins PDF</button><button id="csv">Journal CSV</button>' : ''}</div>
     <div id="exclban"></div>
     <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th class="n">Brut</th><th class="n">Cotis. sal.</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Autres ret.</th><th class="n">Net à payer</th><th class="n">Charges pat.</th><th class="n">Coût employeur</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
@@ -736,9 +856,14 @@ async function pagePaie() {
   });
   if ($('#calcsel')) $('#calcsel').onclick = guard(openCalculChoix);
   if ($('#exclus')) $('#exclus').onclick = guard(() => openExclusions());
+  if ($('#ecarts')) $('#ecarts').onclick = () => { state.rapTab = 'ecarts'; state.rapMois = state.mois; state.rapAnnee = state.annee; go('rapports'); };
   if ($('#close')) $('#close').onclick = guard(async () => {
     if (!state.periode) return toast("Rien à clôturer : calculez d'abord la paie.", 'warn');
-    if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.`, 'Clôturer', 'd'))) return;
+    // Contrôle avant clôture : écarts avec le mois précédent
+    const ec = await api('rapport:data', 'ecarts', { annee: state.annee, mois: state.mois, seuil: 5 }).catch(() => null);
+    const nEc = ec ? Number((ec.kpis[0] || {}).value) || 0 : 0;
+    const ctrl = nEc ? `<br><br><b>Contrôle : ${nEc} agent(s) avec un écart de net d'au moins 5 % par rapport au mois précédent.</b> Vérifiez-les avant de clôturer (bouton « Écarts M-1 »).` : '';
+    if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.${ctrl}`, 'Clôturer', 'd', true))) return;
     const r = await api('per:close', state.periode.Id);
     toast(`Période clôturée : ${r.archive.count} bulletin(s) figé(s)${r.archive.version > 1 ? ` (version ${r.archive.version})` : ''}.`);
     if (r.sauvegarde && r.sauvegarde.ok) toast('Base sauvegardée.');
@@ -863,7 +988,7 @@ async function loadPaie() {
   else badge = `<span class="badge">En attente — clôturez d'abord ${esc(state.travail ? nom(state.travail) : '')}</span>`;
   $('#statut').innerHTML = badge;
   const show = (id, v) => { const b = $(id); if (b) { b.hidden = !v; b.style.display = v ? '' : 'none'; } };
-  show('#calc', estTravail); show('#calcsel', estTravail); show('#exclus', estTravail); show('#close', estTravail); show('#cumuls', estTravail);
+  show('#calc', estTravail); show('#calcsel', estTravail); show('#exclus', estTravail); show('#ecarts', !!state.periode); show('#close', estTravail); show('#cumuls', estTravail);
   show('#ouvrir', !state.periode && !state.travail);
   show('#aller', !!state.travail && !estTravail);
   show('#rouvrir', !!(state.periode && state.periode.Cloturee && !state.travail && can('admin')));
@@ -1144,6 +1269,51 @@ async function tabRubriquesTableau() {
   });
 }
 
+// ───────────── Prêts : échéancier, remboursement anticipé, solde ─────────────
+async function openEcheancier(id, apres) {
+  const d = await api('pret:detail', id);
+  const p = d.pret; const ecrit = can('paie');
+  const STY = { 'Retenue': 'ok', 'Ce mois': 'warn', 'À venir': '', 'Soldé': 'ok', 'Non retenue': 'warn' };
+  openModal({ title: `Échéancier — ${p.Rubrique} · ${p.Nom} ${p.Prenom}`, wide: true,
+    body: `<div class="kpis" style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:10px">
+        <div><span class="muted">Prêt</span><br><b>${fmt(d.montant)} FCFA</b> sur ${d.duree} mois (dès ${fmtDate(p.DateDebut)})</div>
+        <div><span class="muted">Retenu sur les bulletins</span><br><b>${fmt(d.retenu)}</b></div>
+        <div><span class="muted">Remboursé directement</span><br><b>${fmt(d.rembourse)}</b></div>
+        <div><span class="muted">Reste dû</span><br><b style="font-size:16px">${fmt(d.reste)} FCFA</b></div></div>
+      <div class="tw" style="max-height:44vh"><table><thead><tr><th>N°</th><th>Mois</th><th class="n">Échéance</th><th>État</th><th class="n">Reste après</th></tr></thead><tbody>
+      ${d.lignes.map((l) => `<tr><td>${l.n}/${d.duree}</td><td>${esc(l.mois)}</td><td class="n">${l.montant ? fmt(l.montant) : '—'}</td><td><span class="badge ${STY[l.statut] || ''}">${esc(l.statut)}</span></td><td class="n">${fmt(l.reste)}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${d.remboursements.length ? `<h4 style="margin:12px 0 4px">Remboursements directs</h4><table class="mini"><tbody>${d.remboursements.map((x) => `<tr><td>${fmtDate(x.DateOperation)}</td><td>${x.Type === 'SOLDE' ? 'Solde du prêt' : `Remboursement anticipé (${x.Option_ === 'MENSUALITE' ? 'mensualité réduite' : 'durée raccourcie'})`}</td><td class="n">${fmt(x.Montant)}</td><td class="muted">${esc(x.Commentaire || '')}</td><td class="n">${ecrit ? `<button type="button" class="s" data-ranul="${x.Id}">Annuler</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+      <p class="muted" style="margin-bottom:0">Les échéances à venir sont une projection : elles suivent le reste dû. Un mois sans retenue (agent exclu, par exemple) est rattrapé sur la dernière échéance. Mois ouvert : ${esc(d.moisOuvert)}.</p>`,
+    buttons: (ecrit && d.reste > 0 ? [
+      { label: 'Remboursement anticipé…', onClick: () => { openRemboursement(d, 'ANTICIPE', apres); return false; } },
+      { label: 'Solder le prêt…', cls: 'd', onClick: () => { openRemboursement(d, 'SOLDE', apres); return false; } },
+    ] : []).concat([{ label: 'Fermer', cls: 'p', onClick: () => true }]),
+    onOpen: (root) => {
+      root.querySelectorAll('[data-ranul]').forEach((b) => { b.onclick = guard(async () => {
+        if (!(await confirmBox('Annuler ce remboursement ? Le reste dû et les échéances seront recalculés.', 'Annuler le remboursement', 'd'))) return;
+        await api('pret:annuler', Number(b.dataset.ranul)); toast('Remboursement annulé. Recalculez la paie du mois.'); closeModal(); if (apres) apres(); await openEcheancier(id, apres);
+      }); });
+    } });
+}
+
+function openRemboursement(d, type, apres) {
+  const p = d.pret; const solde = type === 'SOLDE';
+  openModal({ title: solde ? `Solder le prêt — ${p.Nom} ${p.Prenom}` : `Remboursement anticipé — ${p.Nom} ${p.Prenom}`,
+    body: `<form id="rbf" class="grid two" novalidate>
+      <p class="muted span2" style="margin:0">L'agent rembourse directement (espèces, virement), hors bulletin. Reste dû : <b>${fmt(d.reste)} FCFA</b>.</p>
+      ${solde ? `<p class="span2" style="margin:0">Montant du solde : <b>${fmt(d.reste)} FCFA</b>. Plus aucune retenue ne sera faite sur les bulletins.</p>` : inp('Montant remboursé (FCFA) *', 'montant', '', 'number', 'min="1" step="1"')}
+      ${inp("Date de l'opération *", 'date', today(), 'date')}
+      ${solde ? '' : sel('Ensuite', 'option', [['DUREE', 'Garder la mensualité : le prêt se termine plus tôt'], ['MENSUALITE', 'Garder la date de fin : les mensualités baissent']], 'DUREE', 'span2')}
+      ${inp('Commentaire (n° de reçu…)', 'commentaire', '', 'text', 'maxlength="200"')}
+    </form>`,
+    buttons: [{ label: 'Annuler', onClick: () => true }, { label: solde ? 'Solder le prêt' : 'Enregistrer le remboursement', cls: solde ? 'd' : 'p', onClick: async () => {
+      const f = formData($('#rbf'));
+      await api('pret:rembourser', { id: p.Id, type, ...f });
+      toast(solde ? 'Prêt soldé. Recalculez la paie du mois.' : 'Remboursement enregistré. Recalculez la paie du mois pour appliquer la nouvelle échéance.');
+      if (apres) apres(); await openEcheancier(p.Id, apres); return false; } }] });
+}
+
 async function tabRubriquesCatalogue() {
   const [rows, plan] = await Promise.all([api('rub:all'), api('compta:plan')]);
   const yes = (v) => (v ? '<span class="badge ok">Oui</span>' : '<span class="badge">Non</span>');
@@ -1242,7 +1412,7 @@ async function tabRubriquesAffectations() {
       ${rows.map((r) => {
         const closed = r.DateFin && r.DateFin < tday;
         const ancAuto = r.RubriqueCode === 'PRIME_ANC' && !rubs.some((x) => x.Code === 'PRIME_ANC');
-        const val = r.MontantPret > 0 ? `${fmt(r.MontantPret)} FCFA sur ${r.DureeMois} mois<br><span class="muted">${fmt(r.Montant)} FCFA / mois</span>` : (r.ModeCalcul === 'POURCENTAGE' ? `${esc(String(r.Taux).replace('.', ','))} %` : `${fmt(r.Montant)} FCFA`);
+        const val = r.MontantPret > 0 ? `${fmt(r.MontantPret)} FCFA sur ${r.DureeMois} mois<br><span class="muted">${fmt(r.Montant)} FCFA / mois · reste ${fmt(Math.max(0, r.MontantPret - (r.Rembourse || 0)))}</span>` : (r.ModeCalcul === 'POURCENTAGE' ? `${esc(String(r.Taux).replace('.', ','))} %` : `${fmt(r.Montant)} FCFA`);
         return `<tr><td><b>${esc(r.Nom)}</b> ${esc(r.Prenom)} <span class="muted">${esc(r.Matricule)}</span></td>
           <td>${esc(r.Rubrique)} <span class="muted">${esc(r.RubriqueCode)}</span>${r.Type === 'RETENUE' ? ' <span class="badge warn">Retenue</span>' : ''}${ancAuto && !closed ? ' <span class="badge warn">Ignorée : calcul automatique</span>' : ''}</td>
           <td>${esc(MODE_RUB[r.ModeCalcul] || r.ModeCalcul)}</td>
@@ -1250,7 +1420,7 @@ async function tabRubriquesAffectations() {
           <td>${fmtDate(r.DateDebut)}</td>
           <td>${r.DateFin ? `${fmtDate(r.DateFin)}${closed ? ' <span class="badge">Clôturée</span>' : ''}` : '<span class="badge ok">En cours</span>'}</td>
           <td class="muted">${esc(r.Commentaire || '')}</td>
-          <td class="n">${write ? `${ancAuto ? '' : `<button class="s" data-eaf="${r.Id}">Modifier</button> `}${!closed ? `<button class="s" data-caf="${r.Id}">Clôturer</button> ` : ''}<button class="s d" data-daf="${r.Id}">Supprimer</button>` : ''}</td></tr>`;
+          <td class="n">${r.MontantPret > 0 ? `<button class="s" data-ech="${r.Id}">Échéancier</button> ` : ''}${write ? `${ancAuto ? '' : `<button class="s" data-eaf="${r.Id}">Modifier</button> `}${!closed ? `<button class="s" data-caf="${r.Id}">Clôturer</button> ` : ''}<button class="s d" data-daf="${r.Id}">Supprimer</button>` : ''}</td></tr>`;
       }).join('') || '<tr><td colspan="8" class="empty">Aucune affectation pour ces critères.</td></tr>'}</tbody></table></div>`;
 
   const openAff = (r) => {
@@ -1308,6 +1478,7 @@ async function tabRubriquesAffectations() {
   if ($('#addaff')) $('#addaff').onclick = () => openAff(null);
   if ($('#impaff')) $('#impaff').onclick = () => openImport('affectations', () => guard(tabRubriquesAffectations)());
   document.querySelectorAll('[data-eaf]').forEach((b) => { b.onclick = () => openAff(rows.find((x) => x.Id === Number(b.dataset.eaf))); });
+  document.querySelectorAll('[data-ech]').forEach((b) => { b.onclick = guard(() => openEcheancier(Number(b.dataset.ech), () => guard(tabRubriquesAffectations)())); });
   document.querySelectorAll('[data-caf]').forEach((b) => {
     b.onclick = () => {
       const r = rows.find((x) => x.Id === Number(b.dataset.caf));
@@ -1482,15 +1653,20 @@ async function tabUsers() {
   const users = await api('users:list');
   $('#tabc').innerHTML = `<div class="bar"><h2>Utilisateurs</h2><span class="sp"></span><button class="p" id="addu">+ Nouvel utilisateur</button></div>
     <p class="muted" style="margin:0 0 10px">Le mot de passe donné à la création ou à la réinitialisation est provisoire : l'utilisateur choisit le sien à sa connexion suivante. Après ${5} essais incorrects, la connexion est bloquée 15 minutes ; « Débloquer » la rouvre aussitôt.</p>
-    <div class="tw"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
+    <div class="tw"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Double auth.</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td>${esc(u.Login)}</td><td>${esc(u.NomComplet)}</td><td>${esc(ROLE_LABEL[u.Role] || u.Role)}</td><td>${u.Actif ? '<span class="badge ok">Actif</span>' : '<span class="badge err">Désactivé</span>'}${u.DoitChangerMdp ? ' <span class="badge warn">Mot de passe provisoire</span>' : ''}</td>
+      <td>${u.TotpActif ? '<span class="badge ok">Activée</span>' : u.Role === 'ADMIN' ? '<span class="badge warn">À activer</span>' : '<span class="muted">—</span>'}</td>
       <td>${u.DernierLogin ? esc(String(u.DernierLogin).replace('T', ' ').slice(0, 16)) : '—'}</td>
-      <td class="n"><button class="s" data-pw="${u.Id}">Réinitialiser</button> <button class="s" data-unlock="${u.Id}">Débloquer</button> <button class="s ${u.Actif ? 'd' : ''}" data-act="${u.Id}" data-v="${u.Actif ? 0 : 1}">${u.Actif ? 'Désactiver' : 'Activer'}</button></td></tr>`).join('')}</tbody></table></div>`;
+      <td class="n"><button class="s" data-pw="${u.Id}">Réinitialiser</button> <button class="s" data-unlock="${u.Id}">Débloquer</button>${u.TotpActif && u.Id !== state.user.id ? ` <button class="s" data-r2fa="${u.Id}" title="Téléphone perdu ou changé">Réinit. 2FA</button>` : ''} <button class="s ${u.Actif ? 'd' : ''}" data-act="${u.Id}" data-v="${u.Actif ? 0 : 1}">${u.Actif ? 'Désactiver' : 'Activer'}</button></td></tr>`).join('')}</tbody></table></div>`;
   $('#addu').onclick = () => openModal({ title: 'Nouvel utilisateur', body: `<form id="uf" autocomplete="off"><div class="grid two">${inp('Identifiant *', 'Login', '', 'text', 'required')}${inp('Nom complet *', 'NomComplet', '', 'text', 'required')}
     ${sel('Rôle', 'Role', state.info.roles.map((r) => [r, ROLE_LABEL[r] || r]), 'GESTIONNAIRE')}${inp('Mot de passe provisoire *', 'Password', '', 'password', 'required')}</div><p class="muted">${esc(REGLE_MDP)}</p></form>`,
   buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Créer', cls: 'p', onClick: async () => { const f = $('#uf'); if (!f.reportValidity()) return false; await api('users:create', formData(f)); toast('Utilisateur créé : il choisira son mot de passe à sa première connexion.'); pageParams(); return true; } }] });
   document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = guard(async () => { await api('users:setActive', Number(b.dataset.act), b.dataset.v === '1'); pageParams(); }); });
   document.querySelectorAll('[data-unlock]').forEach((b) => { b.onclick = guard(async () => { await api('users:unlock', Number(b.dataset.unlock)); toast('Connexion débloquée.'); }); });
+  document.querySelectorAll('[data-r2fa]').forEach((b) => { b.onclick = guard(async () => {
+    if (!(await confirmBox("Réinitialiser la double authentification de cet utilisateur ? Ses codes ne fonctionneront plus ; il l'activera de nouveau à sa prochaine connexion (obligatoire pour un administrateur).", 'Réinitialiser', 'd'))) return;
+    await api('users:reset2fa', Number(b.dataset.r2fa)); toast('Double authentification réinitialisée.'); pageParams();
+  }); });
   document.querySelectorAll('[data-pw]').forEach((b) => { b.onclick = () => openModal({ title: 'Réinitialiser le mot de passe', body: `<form id="pf" autocomplete="off">${inp('Mot de passe provisoire', 'pw', '', 'password', 'required')}<p class="muted">${esc(REGLE_MDP)} L'utilisateur devra le changer à sa prochaine connexion.</p></form>`,
     buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => { const f = $('#pf'); if (!f.reportValidity()) return false; await api('users:resetPassword', Number(b.dataset.pw), f.pw.value); toast('Mot de passe provisoire enregistré.'); pageParams(); return true; } }] }); });
 }
@@ -1500,7 +1676,9 @@ const ACTION_LABEL = {
   CONNEXION: 'Connexion', ECHEC_CONNEXION: 'Échec de connexion', CONNEXION_BLOQUEE: 'Connexion bloquée', DEBLOCAGE: 'Déblocage',
   CREATION: 'Création', MODIFICATION: 'Modification', SUPPRESSION: 'Suppression', DESACTIVATION: 'Désactivation',
   CLOTURE: 'Clôture', REOUVERTURE: 'Réouverture', ARCHIVAGE: 'Archivage', CALCUL: 'Calcul',
-  REINIT_MDP: 'Réinitialisation du mot de passe', CHANGEMENT_MDP: 'Changement de mot de passe', ECHEC_CHANGEMENT_MDP: 'Échec de changement de mot de passe',
+  REINIT_MDP: 'Réinitialisation du mot de passe', ACTIVATION_2FA: 'Activation de la double authentification', DESACTIVATION_2FA: 'Désactivation de la double authentification',
+  REINITIALISATION_2FA: 'Réinitialisation de la double authentification', CODES_SECOURS_2FA: 'Nouveaux codes de secours', EXCLUSION: 'Exclusion du mois', REINTEGRATION: 'Réintégration',
+  REMBOURSEMENT_PRET: 'Remboursement anticipé', SOLDE_PRET: 'Solde de prêt', CHANGEMENT_MDP: 'Changement de mot de passe', ECHEC_CHANGEMENT_MDP: 'Échec de changement de mot de passe',
   EXPORT_PDF: 'Export PDF', EXPORT_COMPTA: 'Export comptable', EXPORT_AUDIT: "Export du journal d'audit",
   SAUVEGARDE: 'Sauvegarde', ECHEC_SAUVEGARDE: 'Échec de sauvegarde',
 };
@@ -1801,6 +1979,8 @@ async function tabComptes() {
 const RAP_TABS = [
   ['journal', 'Journal de paie'],
   ['annuel', 'Récapitulatif annuel'],
+  ['rubriques', 'Par rubrique'],
+  ['ecarts', 'Comparaison M-1'],
   ['cotisations', 'IPRES / CSS / IPM'],
   ['impots', 'IR / TRIMF / CFCE'],
   ['historique', 'Historique employé'],
@@ -1881,7 +2061,8 @@ function rapFiltersPayload(tab) {
   if (tab === 'annuel') return { ...base, annee: state.rapAnnee, moisDebut: state.rapAnnDebut, moisFin: state.rapAnnFin, vue: state.rapAnnuelVue };
   if (tab === 'historique') return { ...base, annee: state.rapAnnee, moisDebut: state.rapAnnDebut, moisFin: state.rapAnnFin };
   if (tab === 'cotisations') return { ...base, annee: state.rapAnnee, moisDebut: state.rapPerDebut, moisFin: state.rapPerFin, organisme: state.rapOrg };
-  if (tab === 'impots') return { ...base, annee: state.rapAnnee, moisDebut: state.rapPerDebut, moisFin: state.rapPerFin };
+  if (tab === 'impots' || tab === 'rubriques') return { ...base, annee: state.rapAnnee, moisDebut: state.rapPerDebut, moisFin: state.rapPerFin };
+  if (tab === 'ecarts') return { ...base, annee: state.rapAnnee, mois: state.rapMois, seuil: state.rapSeuil == null ? 5 : state.rapSeuil, vue: state.rapEcartVue || 'ecarts' };
   if (tab === 'employes') return { ...base, actif: state.rapActif };
   if (tab === 'conges') return { ...base, dateDebut: state.rapDateDebut, dateFin: state.rapDateFin, statut: state.rapCongeStatut || null, vue: state.rapCongeVue };
   if (tab === 'prets') return { ...base, vue: state.rapPretVue, etatPret: state.rapPretEtat };
@@ -1899,12 +2080,16 @@ async function pageRapports() {
   let spec = '';
   if (tab === 'journal') {
     spec = `<select id="rm" title="Mois">${moisOpts(state.rapMois)}</select>${anneeInp}`;
+  } else if (tab === 'ecarts') {
+    spec = `<select id="rm" title="Mois comparé au mois précédent">${moisOpts(state.rapMois)}</select>${anneeInp}`
+      + `<label class="muted">écart à partir de</label><input id="rsl" type="number" min="0" step="1" value="${state.rapSeuil == null ? 5 : state.rapSeuil}" style="width:64px" title="Variation du net signalée (%)"><span class="muted">%</span>`
+      + `<select id="rev" title="Agents affichés"><option value="ecarts" ${state.rapEcartVue !== 'tous' ? 'selected' : ''}>Agents à vérifier</option><option value="tous" ${state.rapEcartVue === 'tous' ? 'selected' : ''}>Tous les agents</option></select>`;
   } else if (tab === 'annuel' || tab === 'historique') {
     spec = `${anneeInp}<label class="muted">de</label><select id="rm1" title="Mois de début">${moisOpts(state.rapAnnDebut)}</select><label class="muted">à</label><select id="rm2" title="Mois de fin">${moisOpts(state.rapAnnFin)}</select>`;
     if (tab === 'annuel') {
       spec += `<select id="rv" title="Regroupement"><option value="mois" ${state.rapAnnuelVue === 'mois' ? 'selected' : ''}>Par mois</option><option value="employe" ${state.rapAnnuelVue === 'employe' ? 'selected' : ''}>Par employé</option></select>`;
     }
-  } else if (tab === 'cotisations' || tab === 'impots') {
+  } else if (tab === 'cotisations' || tab === 'impots' || tab === 'rubriques') {
     spec = `${anneeInp}<label class="muted">de</label><select id="rm1" title="Mois de début">${moisOpts(state.rapPerDebut)}</select><label class="muted">à</label><select id="rm2" title="Mois de fin">${moisOpts(state.rapPerFin)}</select>`;
     if (tab === 'cotisations') {
       spec += `<select id="ro" title="Organisme">${[['TOUS', 'Tous organismes'], ['IPRES', 'IPRES'], ['CSS', 'CSS'], ['IPM', 'IPM']].map(([v, l]) => `<option value="${v}" ${state.rapOrg === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
@@ -1966,6 +2151,8 @@ async function pageRapports() {
     refresh();
   };
   if ($('#rv')) $('#rv').onchange = () => { state.rapAnnuelVue = $('#rv').value; refresh(); };
+  if ($('#rsl')) $('#rsl').onchange = () => { state.rapSeuil = Math.max(0, Number($('#rsl').value) || 0); refresh(); };
+  if ($('#rev')) $('#rev').onchange = () => { state.rapEcartVue = $('#rev').value; refresh(); };
   if ($('#ro')) $('#ro').onchange = () => { state.rapOrg = $('#ro').value; refresh(); };
   if ($('#rpv')) $('#rpv').onchange = () => { state.rapPretVue = $('#rpv').value; refresh(); };
   if ($('#rpe')) $('#rpe').onchange = () => { state.rapPretEtat = $('#rpe').value; refresh(); };
@@ -1996,7 +2183,7 @@ async function pageRapports() {
   try {
     state.info = await api('app:info');
     const st = await api('auth:status');
-    if (st.user) { state.user = st.user; if (st.user.mustChange) showForcedChange(); else showApp(); } else showLogin(st.needsAdmin);
+    if (st.user) { state.user = st.user; suiteConnexion(); } else showLogin(st.needsAdmin);
   } catch (e) {
     $('#root').innerHTML = `<div class="login solo"><div class="card"><h1>PaieGestion</h1><p>Impossible de démarrer.</p><div class="msg">${esc(e.message)}</div><div class="row"><button id="cfg" class="p">Configuration SQL Server</button></div></div></div>`;
     $('#cfg').onclick = () => window.paie.call('app:openSetup');

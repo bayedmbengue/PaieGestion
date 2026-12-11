@@ -7,7 +7,7 @@
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 const SITFAM = { C: 'Célibataire', M: 'Marié(e)', D: 'Divorcé(e)', V: 'Veuf/Veuve' };
 const STATUT_CONGE = { DEMANDE: 'En attente', APPROUVE: 'Approuvé', REFUSE: 'Refusé', PRIS: 'Pris' };
-const REPORT_TYPES = ['journal', 'annuel', 'cotisations', 'impots', 'historique', 'employes', 'conges', 'prets',
+const REPORT_TYPES = ['journal', 'annuel', 'rubriques', 'ecarts', 'cotisations', 'impots', 'historique', 'employes', 'conges', 'prets',
   'decl_ir', 'decl_trimf', 'decl_cfce', 'decl_ipres_css', 'decl_ipm', 'decl_1024'];
 
 const r2 = (x) => Math.round(Number(x || 0) * 100) / 100;
@@ -605,6 +605,112 @@ function buildPrets(rawData, filters, meta) {
   };
 }
 
+// ───────────── Récapitulatif par rubrique ─────────────
+function buildRubriques(rawRows, filters, meta) {
+  const TYPE = { GAIN: 'Gain', RETENUE: 'Retenue', PATRONAL: 'Part patronale', COTISATION: 'Cotisation', IMPOT: 'Impôt' };
+  const rows = rawRows.map((r) => ({
+    ...r, TypeLib: TYPE[r.Type] || (Number(r.Patronal) && !Number(r.Gains) && !Number(r.Retenues) ? 'Part patronale' : r.Type || ''),
+    Gains: r2(r.Gains), Retenues: r2(r.Retenues), Patronal: r2(r.Patronal), NbAgents: Number(r.NbAgents),
+  }));
+  const sums = sumCols(rows, ['Gains', 'Retenues', 'Patronal']);
+  return {
+    type: 'rubriques',
+    title: 'Récapitulatif par rubrique',
+    subtitle: filterSubtitle(periodLabel(filters.annee, filters.moisDebut, filters.moisFin), meta),
+    filenameBase: `Recap_rubriques_${periodSlug(filters.annee, filters.moisDebut, filters.moisFin)}`,
+    landscape: false,
+    kpis: [
+      { label: 'Total des gains (brut)', value: `${fmtMoney(sums.Gains)} FCFA` },
+      { label: 'Total des retenues', value: `${fmtMoney(sums.Retenues)} FCFA` },
+      { label: 'Net (gains − retenues)', value: `${fmtMoney(sums.Gains - sums.Retenues)} FCFA`, tone: 'ok' },
+      { label: 'Charges patronales', value: `${fmtMoney(sums.Patronal)} FCFA` },
+    ],
+    columns: [
+      { key: 'Code', label: 'Code' },
+      { key: 'Rubrique', label: 'Rubrique', bold: true },
+      { key: 'TypeLib', label: 'Nature' },
+      { key: 'Compte', label: 'Compte' },
+      { key: 'NbAgents', label: 'Agents', align: 'n', format: 'num' },
+      { key: 'Gains', label: 'Gains', align: 'n', format: 'money' },
+      { key: 'Retenues', label: 'Retenues salariales', align: 'n', format: 'money' },
+      { key: 'Patronal', label: 'Part patronale', align: 'n', format: 'money' },
+    ],
+    rows,
+    totals: rows.length ? { Code: `Total (${rows.length} rubriques)`, ...sums } : null,
+    emptyMessage: `Aucun bulletin trouvé pour ${periodLabel(filters.annee, filters.moisDebut, filters.moisFin)}.`,
+  };
+}
+
+// ───────────── Comparaison avec le mois précédent ─────────────
+function buildEcarts(raw, filters, meta) {
+  const seuil = Number(filters.seuil);
+  const nomMois = (a, m) => `${MOIS[m - 1]} ${a}`;
+  const parEmp = new Map();
+  const emp = (r) => { if (!parEmp.has(r.EmployeId)) parEmp.set(r.EmployeId, { EmployeId: r.EmployeId, Matricule: r.Matricule, Nom: r.Nom, Prenom: r.Prenom, Categorie: r.Categorie, avant: null, mois: null, rub: new Map() }); return parEmp.get(r.EmployeId); };
+  for (const b of raw.bulletins || []) emp(b)[b.Courant ? 'mois' : 'avant'] = b;
+  for (const l of raw.lignes || []) {
+    const e = parEmp.get(l.EmployeId); if (!e) continue;
+    const x = e.rub.get(l.Cle) || { Rubrique: l.Rubrique, avant: 0, mois: 0 };
+    x[l.Courant ? 'mois' : 'avant'] += Number(l.Gain || 0) - Number(l.Retenue || 0);
+    e.rub.set(l.Cle, x);
+  }
+  const fm = (v) => fmtMoney(v);
+  const rows = [...parEmp.values()].map((e) => {
+    const a = e.avant; const m = e.mois;
+    const v = (k) => r2(Number(m ? m[k] : 0) - Number(a ? a[k] : 0));
+    const ecartNet = v('Net'); const pct = a && Number(a.Net) ? r2(ecartNet / Number(a.Net) * 100) : null;
+    const details = [...e.rub.values()].filter((x) => Math.abs(x.mois - x.avant) >= 1)
+      .sort((x, y) => Math.abs(y.mois - y.avant) - Math.abs(x.mois - x.avant)).slice(0, 4)
+      .map((x) => (!x.avant ? `${x.Rubrique} : nouveau ${fm(Math.abs(x.mois))}${x.mois < 0 ? ' (retenue)' : ''}` : !x.mois ? `${x.Rubrique} : disparu (${fm(Math.abs(x.avant))})` : `${x.Rubrique} ${x.mois > x.avant ? '+' : '−'}${fm(Math.abs(x.mois - x.avant))}`)).join(' ; ');
+    let Statut;
+    if (!a) Statut = 'Nouveau ce mois';
+    else if (!m) Statut = 'Plus de bulletin';
+    else if (pct == null || Math.abs(pct) >= seuil) Statut = 'Écart à vérifier';
+    else if (Math.abs(v('ImpotRevenu')) > 0 && Math.abs(v('ImpotRevenu')) >= Math.max(1000, Number(a.ImpotRevenu) * seuil / 100)) Statut = 'Écart à vérifier';
+    else Statut = 'Stable';
+    return {
+      Matricule: e.Matricule, Nom: e.Nom, Prenom: e.Prenom, Categorie: e.Categorie, Statut,
+      NetAvant: a ? r2(a.Net) : null, NetMois: m ? r2(m.Net) : null, EcartNet: ecartNet, EcartPct: pct,
+      EcartBrut: v('Brut'), EcartIR: v('ImpotRevenu'), Details: details,
+    };
+  });
+  const ordre = { 'Écart à vérifier': 0, 'Nouveau ce mois': 1, 'Plus de bulletin': 2, Stable: 3 };
+  rows.sort((x, y) => ordre[x.Statut] - ordre[y.Statut] || Math.abs(y.EcartNet) - Math.abs(x.EcartNet));
+  const vue = filters.vue === 'tous' ? 'tous' : 'ecarts';
+  const affiche = vue === 'tous' ? rows : rows.filter((r) => r.Statut !== 'Stable');
+  const n = (s) => rows.filter((r) => r.Statut === s).length;
+  const tot = (k) => r2(rows.reduce((t, r) => t + Number(r[k] || 0), 0));
+  const p = raw.precedent || { a: filters.annee, m: filters.mois - 1 };
+  return {
+    type: 'ecarts',
+    title: `Comparaison ${nomMois(filters.annee, filters.mois)} / ${nomMois(p.a, p.m)}`,
+    subtitle: filterSubtitle(`Écart du net signalé à partir de ${String(seuil).replace('.', ',')} %${vue === 'tous' ? ' · tous les agents' : ' · agents à vérifier seulement'}`, meta),
+    filenameBase: `Ecarts_${filters.annee}_${String(filters.mois).padStart(2, '0')}`,
+    landscape: true,
+    kpis: [
+      { label: 'Écarts à vérifier', value: String(n('Écart à vérifier')), tone: n('Écart à vérifier') ? 'warn' : 'ok' },
+      { label: 'Nouveaux ce mois', value: String(n('Nouveau ce mois')) },
+      { label: 'Sans bulletin ce mois', value: String(n('Plus de bulletin')) },
+      { label: 'Variation de la masse nette', value: `${fmtMoney(tot('EcartNet'))} FCFA` },
+    ],
+    columns: [
+      { key: 'Matricule', label: 'Matricule' },
+      { key: 'Nom', label: 'Nom', bold: true },
+      { key: 'Prenom', label: 'Prénom' },
+      { key: 'Statut', label: 'Contrôle', bold: true },
+      { key: 'NetAvant', label: `Net ${MOIS[p.m - 1].toLowerCase()}`, align: 'n', format: 'money' },
+      { key: 'NetMois', label: `Net ${MOIS[filters.mois - 1].toLowerCase()}`, align: 'n', format: 'money' },
+      { key: 'EcartNet', label: 'Écart net', align: 'n', format: 'money', bold: true },
+      { key: 'EcartPct', label: 'Écart %', align: 'n', format: 'num' },
+      { key: 'EcartIR', label: 'Écart IR', align: 'n', format: 'money' },
+      { key: 'Details', label: 'Principales rubriques qui changent' },
+    ],
+    rows: affiche,
+    totals: affiche.length ? { Matricule: `Total (${affiche.length})`, NetAvant: tot('NetAvant'), NetMois: tot('NetMois'), EcartNet: tot('EcartNet'), EcartIR: tot('EcartIR') } : null,
+    emptyMessage: rows.length ? 'Aucun écart à signaler : tous les agents sont stables.' : `Aucun bulletin pour ${nomMois(filters.annee, filters.mois)} ni pour le mois précédent.`,
+  };
+}
+
 function buildReport(type, rawData, filters = {}, meta = {}) {
   switch (type) {
     case 'journal': return buildJournal(rawData, filters, meta);
@@ -615,6 +721,8 @@ function buildReport(type, rawData, filters = {}, meta = {}) {
     case 'employes': return buildEmployes(rawData, filters, meta);
     case 'conges': return buildConges(rawData, filters, meta);
     case 'prets': return buildPrets(rawData, filters, meta);
+    case 'rubriques': return buildRubriques(rawData, filters, meta);
+    case 'ecarts': return buildEcarts(rawData, filters, meta);
     default:
       if (String(type).startsWith('decl_')) return require('./declarations').buildDeclaration(type, rawData, filters, meta);   // chargé à la demande (évite une dépendance circulaire)
       throw new Error(`Type de rapport inconnu : ${type}`);
@@ -711,6 +819,7 @@ function reportToHtml(report, entreprise = {}, editedAt = new Date().toISOString
 }
 
 module.exports = {
+  buildRubriques, buildEcarts,
   REPORT_TYPES, MOIS, SITFAM, STATUT_CONGE,
   buildReport, reportToCsv, reportToHtml,
   fmtMoney, fmtNum, fmtDate, periodLabel, periodSlug,

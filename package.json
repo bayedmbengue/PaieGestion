@@ -1,7 +1,7 @@
 {
   "name": "paiegestion-desktop",
   "productName": "PaieGestion",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "PaieGestion — Gestion de la paie (Sénégal), application de bureau avec SQL Server",
   "main": "main.js",
   "author": "PaieGestion",
