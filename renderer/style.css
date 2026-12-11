@@ -192,3 +192,11 @@ aside .subitem:hover{background:rgba(255,255,255,.1);color:#fff}
 aside .subitem.on{background:rgba(255,255,255,.16);color:#fff;font-weight:700}
 aside .subitem:focus-visible{outline:2px solid #DDF5EA;outline-offset:-2px}
 #crumb .sub:last-child{font-weight:600;color:#14231E}
+
+/* ───────── Bouton « Actions » et sa liste ───────── */
+.actions-btn{white-space:nowrap}.actions-btn span{font-size:10px;margin-left:2px;color:#4A5753}
+.menu-actions{position:fixed;z-index:1000;min-width:180px;background:#fff;border:1px solid #DCE5E1;border-radius:10px;box-shadow:0 10px 30px rgba(16,40,30,.18);padding:6px;display:flex;flex-direction:column}
+.menu-actions button{border:0;background:transparent;text-align:left;padding:8px 12px;border-radius:6px;font-size:13.5px;color:#14231E;cursor:pointer}
+.menu-actions button:hover,.menu-actions button:focus-visible{background:#EEF6F2;outline:none}
+.menu-actions button.d{color:#B42318}.menu-actions button.d:hover{background:#FDECEC}
+.menu-actions button[disabled]{color:#9AA5A1;cursor:default;background:transparent}

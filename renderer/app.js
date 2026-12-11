@@ -1088,14 +1088,71 @@ async function loadPaie() {
     ? rows.map((r) => `<tr><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td><td class="n">${fmt(r.Brut)}</td><td class="n">${fmt(r.TotalCotisSalariales)}</td>
         <td class="n">${fmt(r.ImpotRevenu)}</td><td class="n">${fmt(r.TRIMF)}</td><td class="n">${fmt(r.AutresRetenues)}</td><td class="n"><b>${fmt(r.Net)}</b></td>
         <td class="n">${fmt(r.TotalCotisPatronales)}</td><td class="n">${fmt(r.CoutEmployeur)}</td>
-        <td class="n"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}${estTravail && can('paie') ? ` <button class="s" data-recalc="${r.EmployeId}" title="Recalculer seulement ce bulletin">Recalculer</button> <button class="s" data-excl="${r.EmployeId}" title="Pas de salaire ce mois-ci : le bulletin est supprimé">Exclure</button>` : ''}</td></tr>`).join('')
+        <td class="n acts"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}${estTravail && can('paie') ? ` <button class="s" data-recalc="${r.EmployeId}" title="Recalculer seulement ce bulletin">Recalculer</button> <button class="s" data-excl="${r.EmployeId}" title="Pas de salaire ce mois-ci : le bulletin est supprimé">Exclure</button>` : ''}</td></tr>`).join('')
       + `<tr class="tot"><td colspan="3">Total (${rows.length})</td><td class="n">${fmt(sum('Brut'))}</td><td class="n">${fmt(sum('TotalCotisSalariales'))}</td><td class="n">${fmt(sum('ImpotRevenu'))}</td><td class="n">${fmt(sum('TRIMF'))}</td><td class="n">${fmt(sum('AutresRetenues'))}</td><td class="n">${fmt(sum('Net'))}</td><td class="n">${fmt(sum('TotalCotisPatronales'))}</td><td class="n">${fmt(sum('CoutEmployeur'))}</td><td></td></tr>`
     : `<tr><td colspan="12" class="empty">Aucun bulletin pour ${MOIS[state.mois - 1]} ${state.annee}.${can('paie') ? ' Cliquez sur « Calculer la paie ».' : ''}</td></tr>`;
   document.querySelectorAll('[data-det]').forEach((b) => { b.onclick = guard(() => openDetail(Number(b.dataset.det))); });
   document.querySelectorAll('[data-excl]').forEach((b) => { b.onclick = guard(() => openExclusions([Number(b.dataset.excl)])); });
   document.querySelectorAll('[data-recalc]').forEach((b) => { b.onclick = guard(async () => { b.disabled = true; b.textContent = 'Calcul…'; try { await lancerCalcul([Number(b.dataset.recalc)]); } finally { b.disabled = false; } }); });
   document.querySelectorAll('[data-pdf]').forEach((b) => { b.onclick = guard(async () => { const r = await api('paie:pdf', state.periode.Id, Number(b.dataset.pdf)); if (r.saved) toast('PDF enregistré.'); }); });
+  regrouperActions('#tb td.acts');
 }
+
+/**
+ * Bouton « Actions » : les boutons d'une cellule sont masqués et proposés dans une liste déroulante.
+ * Chaque choix actionne le bouton d'origine (mêmes contrôles, mêmes droits).
+ */
+function regrouperActions(selecteur) {
+  document.querySelectorAll(selecteur).forEach((td) => {
+    const btns = [...td.querySelectorAll(':scope > button')];
+    if (btns.length < 2) return;
+    btns.forEach((b) => { b.hidden = true; });
+    const t = document.createElement('button');
+    t.type = 'button'; t.className = 's actions-btn'; t.innerHTML = 'Actions <span aria-hidden="true">▾</span>';
+    t.setAttribute('aria-haspopup', 'menu'); t.setAttribute('aria-expanded', 'false');
+    t.onclick = (ev) => { ev.stopPropagation(); ouvrirMenuActions(t, btns); };
+    td.appendChild(t);
+  });
+}
+function fermerMenuActions() {
+  const m = document.getElementById('menu-actions');
+  if (m) { if (m._source) m._source.setAttribute('aria-expanded', 'false'); m.remove(); }
+  document.removeEventListener('click', fermerSiDehors, true);
+}
+function fermerSiDehors(ev) {
+  const m = document.getElementById('menu-actions');
+  if (m && (m.contains(ev.target) || (m._source && m._source.contains(ev.target)))) return;   // la liste et son bouton gèrent leurs clics
+  fermerMenuActions();
+}
+function ouvrirMenuActions(source, btns) {
+  const deja = document.getElementById('menu-actions');
+  fermerMenuActions();
+  if (deja && deja._source === source) return;            // second clic : fermeture
+  const m = document.createElement('div');
+  m.id = 'menu-actions'; m.className = 'menu-actions'; m.setAttribute('role', 'menu'); m._source = source; m._ouvert = Date.now();
+  btns.forEach((b) => {
+    const x = document.createElement('button');
+    x.type = 'button'; x.setAttribute('role', 'menuitem'); x.textContent = b.textContent.trim();
+    if (b.title) x.title = b.title;
+    if (/exclure|supprimer|désactiver/i.test(x.textContent)) x.className = 'd';
+    x.disabled = b.disabled;
+    x.onclick = (ev) => { ev.stopPropagation(); fermerMenuActions(); b.click(); };
+    m.appendChild(x);
+  });
+  document.body.appendChild(m);
+  const r = source.getBoundingClientRect();
+  const h = m.offsetHeight; const w = m.offsetWidth;
+  const haut = r.bottom + h + 8 > window.innerHeight ? r.top - h - 4 : r.bottom + 4;   // au-dessus si pas de place en bas
+  m.style.top = `${Math.max(8, haut)}px`;
+  m.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+  source.setAttribute('aria-expanded', 'true');
+  m.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { fermerMenuActions(); source.focus(); } });
+  const premier = m.querySelector('button:not([disabled])'); if (premier) premier.focus({ preventScroll: true });
+  setTimeout(() => document.addEventListener('click', fermerSiDehors, true), 0);
+}
+// un défilement ferme la liste (elle ne suit pas la ligne), sauf celui qui accompagne l'ouverture
+window.addEventListener('scroll', (ev) => { const m = document.getElementById('menu-actions'); if (m && !m.contains(ev.target) && Date.now() - m._ouvert > 250) fermerMenuActions(); }, true);
+window.addEventListener('resize', fermerMenuActions);
 
 async function openDetail(bulletinId) {
   const b = await api('paie:detail', state.periode.Id, bulletinId);
