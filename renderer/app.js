@@ -347,13 +347,11 @@ function showApp() {
       <nav class="navlist" aria-label="Menu principal">${nav}</nav>
       <div class="foot">${icon('db', 14)}<span>${esc(state.info.database)} · ${esc(state.info.server)}<br>Version ${esc(state.info.version)} · <a href="#" id="nouv">Nouveautés</a></span></div></aside>
     <div class="content"><header class="top"><div class="crumb" id="crumb"></div><span class="sp"></span>
-      <button id="ma2fa" class="s ghost" title="Double authentification">${icon('lock', 16)}</button>
       <button class="who" id="moi" title="Changer mon mot de passe"><span class="avatar">${esc(initials(state.user.nom))}</span><span><b>${esc(state.user.nom)}</b><small>${esc(ROLE_LABEL[state.user.role] || state.user.role)}</small></span></button>
       <button id="logout" class="s ghost" title="Se déconnecter">${icon('logout', 16)} Déconnexion</button></header>
       <main id="page"></main></div></div>`;
   document.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(b.dataset.page); });
   $('#moi').onclick = openMonMotDePasse;
-  $('#ma2fa').onclick = guard(openMa2fa);
   $('#nouv').onclick = (ev) => { ev.preventDefault(); openNouveautes(); };
   $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; state.page = 'accueil'; showLogin(false); });
   go(state.page);
@@ -641,7 +639,6 @@ async function openEmploye(id) {
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
   ['1.7.0', 'Décembre 2026', [
-    "Double authentification (code à 6 chiffres d'une application sur téléphone) : obligatoire pour les administrateurs, possible pour les autres ; 8 codes de secours ; réinitialisation par un autre administrateur.",
     "Mode réseau HTTPS : « node server.js --reseau » sert PaieGestion à plusieurs postes, chacun avec sa session (certificat de l'organisation ou auto-signé).",
     "Rapports > « Comparaison M-1 » : agents dont le net varie (5 % par défaut), nouveaux, sans bulletin, rubriques qui changent ; rappel avant la clôture.",
     "Rapports > « Par rubrique » : totaux des gains, retenues et parts patronales par rubrique, avec le compte comptable.",
@@ -1653,11 +1650,10 @@ async function tabUsers() {
   const users = await api('users:list');
   $('#tabc').innerHTML = `<div class="bar"><h2>Utilisateurs</h2><span class="sp"></span><button class="p" id="addu">+ Nouvel utilisateur</button></div>
     <p class="muted" style="margin:0 0 10px">Le mot de passe donné à la création ou à la réinitialisation est provisoire : l'utilisateur choisit le sien à sa connexion suivante. Après ${5} essais incorrects, la connexion est bloquée 15 minutes ; « Débloquer » la rouvre aussitôt.</p>
-    <div class="tw"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Double auth.</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
+    <div class="tw"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>Statut</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td>${esc(u.Login)}</td><td>${esc(u.NomComplet)}</td><td>${esc(ROLE_LABEL[u.Role] || u.Role)}</td><td>${u.Actif ? '<span class="badge ok">Actif</span>' : '<span class="badge err">Désactivé</span>'}${u.DoitChangerMdp ? ' <span class="badge warn">Mot de passe provisoire</span>' : ''}</td>
-      <td>${u.TotpActif ? '<span class="badge ok">Activée</span>' : u.Role === 'ADMIN' ? '<span class="badge warn">À activer</span>' : '<span class="muted">—</span>'}</td>
       <td>${u.DernierLogin ? esc(String(u.DernierLogin).replace('T', ' ').slice(0, 16)) : '—'}</td>
-      <td class="n"><button class="s" data-pw="${u.Id}">Réinitialiser</button> <button class="s" data-unlock="${u.Id}">Débloquer</button>${u.TotpActif && u.Id !== state.user.id ? ` <button class="s" data-r2fa="${u.Id}" title="Téléphone perdu ou changé">Réinit. 2FA</button>` : ''} <button class="s ${u.Actif ? 'd' : ''}" data-act="${u.Id}" data-v="${u.Actif ? 0 : 1}">${u.Actif ? 'Désactiver' : 'Activer'}</button></td></tr>`).join('')}</tbody></table></div>`;
+      <td class="n"><button class="s" data-pw="${u.Id}">Réinitialiser</button> <button class="s" data-unlock="${u.Id}">Débloquer</button> <button class="s ${u.Actif ? 'd' : ''}" data-act="${u.Id}" data-v="${u.Actif ? 0 : 1}">${u.Actif ? 'Désactiver' : 'Activer'}</button></td></tr>`).join('')}</tbody></table></div>`;
   $('#addu').onclick = () => openModal({ title: 'Nouvel utilisateur', body: `<form id="uf" autocomplete="off"><div class="grid two">${inp('Identifiant *', 'Login', '', 'text', 'required')}${inp('Nom complet *', 'NomComplet', '', 'text', 'required')}
     ${sel('Rôle', 'Role', state.info.roles.map((r) => [r, ROLE_LABEL[r] || r]), 'GESTIONNAIRE')}${inp('Mot de passe provisoire *', 'Password', '', 'password', 'required')}</div><p class="muted">${esc(REGLE_MDP)}</p></form>`,
   buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Créer', cls: 'p', onClick: async () => { const f = $('#uf'); if (!f.reportValidity()) return false; await api('users:create', formData(f)); toast('Utilisateur créé : il choisira son mot de passe à sa première connexion.'); pageParams(); return true; } }] });

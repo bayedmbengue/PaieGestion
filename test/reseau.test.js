@@ -83,90 +83,25 @@ function navigateur(port, { secure = false, ca = null, host = '127.0.0.1' } = {}
   return { req, call, jar };
 }
 
-test("double authentification : obligatoire pour l'administrateur, activation, puis connexion en deux étapes", async () => {
-  const db = base();
-  const { host, port } = await hote(db);
-  try {
-    const nav = navigateur(port);
-    await nav.req('GET', `/?k=${host.token}`);
-    let r = await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.equal(r.data.must2fa, true);
-    r = await nav.call('emp:list');
-    assert.match(r.error, /Double authentification obligatoire/);       // rien d'autre avant l'activation
-    const st = (await nav.call('auth:totpStart')).data;
-    assert.match(st.uri, /^otpauth:\/\/totp\/PaieGestion%20\(SFD\):pdiabel/);
-    assert.match((await nav.call('auth:totpConfirm', { code: '000000' })).error, /Code incorrect/);
-    r = await nav.call('auth:totpConfirm', { code: totp.code(st.secret, totp.pasCourant()) });
-    assert.equal(r.data.codes.length, 8);
-    assert.equal(r.data.user.must2fa, false);
-    assert.equal(db.u.TotpActif, 1);
-    const secours = r.data.codes;
-    await nav.call('auth:logout');
-    // nouvelle connexion : le mot de passe ne suffit plus
-    r = await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.deepEqual(r.data, { deuxFacteurs: true, login: 'pdiabel' });
-    assert.equal((await nav.call('auth:status')).data.user, null);
-    assert.match((await nav.call('auth:verify2fa', { code: '123456' })).error, /Code incorrect/);
-    // le code déjà utilisé à l'activation est refusé (rejeu), un code de secours passe
-    assert.match((await nav.call('auth:verify2fa', { code: totp.code(st.secret, totp.pasCourant()) })).error, /Code incorrect/);
-    r = await nav.call('auth:verify2fa', { code: secours[0] });
-    assert.equal(r.data.login, 'pdiabel');
-    assert.equal(db.u.TotpCodesSecours.split(';').length, 7);
-    assert.deepEqual((await nav.call('auth:totpStatus')).data, { actif: true, obligatoire: true, secoursRestants: 7 });
-    assert.match((await nav.call('users:reset2fa', 3)).error, /propre double authentification/);
-  } finally { await host.close(); }
-});
-
-test('double authentification : non obligatoire pour un gestionnaire ; sans 2e étape, pas de session', async () => {
-  const db = base({ role: 'GESTIONNAIRE' });
-  const { host, port } = await hote(db);
-  try {
-    const nav = navigateur(port);
-    await nav.req('GET', `/?k=${host.token}`);
-    const r = await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.equal(r.data.must2fa, false);
-    assert.equal(r.data.role, 'GESTIONNAIRE');
-    assert.match((await nav.call('auth:verify2fa', { code: '123456' })).error, /Délai dépassé/);   // pas d'étape en attente
-  } finally { await host.close(); }
-});
-
-test('mode développement (--dev) : code fixe 000000 accepté, activation non imposée ; refusé sans --dev et en mode réseau', async () => {
-  // administrateur sans double authentification activée
-  let db = base();
-  let { host, port } = await hote(db, { codeDev: '000000' });
-  try {
-    const nav = navigateur(port);
-    await nav.req('GET', `/?k=${host.token}`);
-    let r = await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.deepEqual(r.data, { deuxFacteurs: true, login: 'pdiabel' });
-    assert.match((await nav.call('auth:verify2fa', { code: '123456' })).error, /Code incorrect/);
-    r = await nav.call('auth:verify2fa', { code: '000 000' });
-    assert.equal(r.data.login, 'pdiabel');
-    assert.equal(r.data.must2fa, false);
-    assert.ok(Array.isArray((await nav.call('emp:list')).data) || !(await nav.call('emp:list')).error?.match(/Double authentification/));
-    // une seconde connexion avec le même code passe aussi (pas de refus de rejeu pour le code fixe)
-    await nav.call('auth:logout');
-    await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.equal((await nav.call('auth:verify2fa', { code: '000000' })).data.login, 'pdiabel');
-  } finally { await host.close(); }
-  // administrateur avec double authentification activée : le code fixe passe aussi
-  db = base({ totpActif: true, secret: totp.genererSecret() });
-  ({ host, port } = await hote(db, { codeDev: '000000' }));
-  try {
-    const nav = navigateur(port);
-    await nav.req('GET', `/?k=${host.token}`);
-    await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.equal((await nav.call('auth:verify2fa', { code: '000000' })).data.login, 'pdiabel');
-  } finally { await host.close(); }
-  // sans --dev : 000000 refusé
-  db = base({ totpActif: true, secret: totp.genererSecret() });
-  ({ host, port } = await hote(db));
-  try {
-    const nav = navigateur(port);
-    await nav.req('GET', `/?k=${host.token}`);
-    await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.match((await nav.call('auth:verify2fa', { code: '000000' })).error, /Code incorrect/);
-  } finally { await host.close(); }
+test("double authentification retirée : connexion par mot de passe seul, même pour un administrateur qui l'avait activée", async () => {
+  for (const db of [base(), base({ totpActif: true, secret: totp.genererSecret() }), base({ role: 'GESTIONNAIRE' })]) {
+    const { host, port } = await hote(db);
+    try {
+      const nav = navigateur(port);
+      await nav.req('GET', `/?k=${host.token}`);
+      const r = await nav.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
+      assert.equal(r.data.login, 'pdiabel');                                  // session ouverte tout de suite
+      assert.equal(r.data.must2fa, false);
+      assert.equal(r.data.deuxFacteurs, undefined);
+      assert.equal((await nav.call('auth:status')).data.user.login, 'pdiabel');
+      assert.doesNotMatch(String((await nav.call('emp:list')).error || ''), /Double authentification/);
+      for (const ch of ['auth:totpStart', 'auth:totpStatus', 'auth:totpDisable', 'auth:totpNewCodes']) {
+        assert.match((await nav.call(ch, {})).error, /n'est pas utilisée/);
+      }
+      assert.match((await nav.call('auth:verify2fa', { code: '000000' })).error, /Délai dépassé/);   // aucune étape en attente
+      assert.match((await nav.call('auth:login', { login: 'pdiabel', password: 'Faux' })).error, /incorrect/);
+    } finally { await host.close(); }
+  }
 });
 
 test('mode réseau HTTPS : certificat auto-signé, une session par navigateur, cookie Secure, HSTS, hôte et origine contrôlés', async (t) => {
@@ -177,7 +112,7 @@ test('mode réseau HTTPS : certificat auto-signé, une session par navigateur, c
   cert.creerAutoSigne(pfx, cer, 'secret-de-test', ['paie.exemple.sn']);
   const ca = fs.readFileSync(cer);
   const db = base({ role: 'GESTIONNAIRE' });
-  const { host, port } = await hote(db, { reseau: { port: 0, adresse: '127.0.0.1', pfx: fs.readFileSync(pfx), passphrase: 'secret-de-test', noms: ['paie.exemple.sn'] }, codeDev: '000000' });
+  const { host, port } = await hote(db, { reseau: { port: 0, adresse: '127.0.0.1', pfx: fs.readFileSync(pfx), passphrase: 'secret-de-test', noms: ['paie.exemple.sn'] } });
   try {
     const a = navigateur(port, { secure: true, ca, host: 'localhost' });
     const b = navigateur(port, { secure: true, ca, host: 'paie.exemple.sn' });
@@ -199,10 +134,10 @@ test('mode réseau HTTPS : certificat auto-signé, une session par navigateur, c
     const setup = JSON.parse((await b.req('POST', '/api/setup/test', { server: 'x' })).text);
     assert.match(setup.error, /non autorisé/);
     assert.equal(JSON.parse((await b.req('POST', '/api/setup/state', {})).text).config, null);
-    // l'option --dev est sans effet en réseau : un administrateur doit activer sa vraie double authentification
+    // en réseau aussi, un administrateur se connecte par mot de passe seul
     db.u.Role = 'ADMIN';
     const adm = await b.call('auth:login', { login: 'pdiabel', password: 'MotDePasse1' });
-    assert.equal(adm.data.must2fa, true);
+    assert.equal(adm.data.must2fa, false);
     db.u.Role = 'GESTIONNAIRE';
   } finally { await host.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
