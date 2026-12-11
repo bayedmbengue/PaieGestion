@@ -354,6 +354,7 @@ function showApp() {
   $('#moi').onclick = openMonMotDePasse;
   $('#nouv').onclick = (ev) => { ev.preventDefault(); openNouveautes(); };
   $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; state.page = 'accueil'; showLogin(false); });
+  surveillerSousMenu();
   go(state.page);
 }
 function go(page) {
@@ -367,8 +368,50 @@ function go(page) {
   });
   $('#crumb').innerHTML = `${p.section ? `<span class="muted">${esc(p.section)}</span><span class="muted">›</span>` : ''}<b>${esc(p.t)}</b>`;
   $('#page').innerHTML = '<p class="muted">Chargement…</p>';
+  syncSousMenu();
   const fn = { accueil: pageAccueil, employes: pageEmployes, rubriques: pageRubriques, paie: pagePaie, conges: pageConges, compta: pageCompta, declarations: pageDeclarations, rapports: pageRapports, params: pageParams }[page];
   guard(fn)();
+}
+
+/**
+ * Sous-menu : les onglets d'une page (barre « .tabs » en tête de page) sont affichés dans le menu de gauche,
+ * sous la rubrique ouverte ; la barre horizontale est masquée. Un clic dans le menu actionne l'onglet d'origine.
+ */
+function syncSousMenu() {
+  document.querySelectorAll('aside .subnav').forEach((x) => x.remove());
+  const page = $('#page'); if (!page) return;
+  const bar = [...page.children].find((x) => x.classList && x.classList.contains('tabs'));
+  const actif = document.querySelector('aside button.nav.on');
+  const p = PAGES.find((x) => x.id === state.page);
+  if (!bar || !actif) { if (p && $('#crumb')) $('#crumb').querySelectorAll('.sub').forEach((x) => x.remove()); return; }
+  bar.classList.add('vers-menu');
+  const btns = [...bar.querySelectorAll('button')];
+  const sub = document.createElement('div');
+  sub.className = 'subnav';
+  btns.forEach((b) => {
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = `subitem${b.classList.contains('on') ? ' on' : ''}`;
+    x.textContent = b.textContent.trim();
+    if (b.classList.contains('on')) x.setAttribute('aria-current', 'page');
+    x.onclick = () => b.click();
+    sub.appendChild(x);
+  });
+  actif.after(sub);
+  const on = btns.find((b) => b.classList.contains('on'));
+  const crumb = $('#crumb');
+  if (crumb && p) {
+    crumb.querySelectorAll('.sub').forEach((x) => x.remove());
+    if (on) crumb.insertAdjacentHTML('beforeend', `<span class="muted sub">›</span><span class="sub">${esc(on.textContent.trim())}</span>`);
+  }
+}
+let obsSousMenu = null;
+function surveillerSousMenu() {
+  if (obsSousMenu) obsSousMenu.disconnect();
+  const page = $('#page'); if (!page) return;
+  // les pages remplacent leur contenu (et leur barre d'onglets) à chaque changement d'onglet
+  obsSousMenu = new MutationObserver(() => syncSousMenu());
+  obsSousMenu.observe(page, { childList: true });
 }
 
 // ───────────── Accueil (tableau de bord) ─────────────
