@@ -326,7 +326,7 @@ test("import des rubriques affectées : enregistrement réel des lignes valides 
   const db = { async query(sql, p) {
     if (/FROM paie\.Employe e/.test(sql)) return [{ Id: 7, Matricule: 'M1', Nom: 'DIOP', Prenom: 'Awa' }];
     if (/FROM paie\.Rubrique WHERE Actif = 1/.test(sql)) return Object.entries(RUBS).map(([Id, r]) => ({ Id: Number(Id), ...r }));
-    if (/SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif FROM paie\.Rubrique WHERE Id = @id/.test(sql)) return [RUBS[p.id]];
+    if (/SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif, TauxDefaut FROM paie\.Rubrique WHERE Id = @id/.test(sql)) return [RUBS[p.id]];
     if (/SELECT TOP 1 Id FROM paie\.EmployeRubrique/.test(sql)) return [];
     if (/INSERT INTO paie\.EmployeRubrique/.test(sql)) { inserts.push(p); return []; }
     return [];

@@ -155,7 +155,7 @@ function dbSaisie(auto) {
     if (/SELECT Code FROM paie\.Rubrique WHERE Id = @r AND Code = N'PRIME_ANC'/.test(sql)) return [{ Code: 'PRIME_ANC' }];
     if (/FROM paie\.PeriodePaie/.test(sql)) return [{ Id: 1, Cloturee: false, Annee: 2026, Mois: 12 }];
     if (/SELECT ModeCalcul, Libelle FROM paie\.Rubrique/.test(sql)) return [{ ModeCalcul: 'FIXE', Libelle: "Prime d'ancienneté" }];
-    if (/SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif FROM paie\.Rubrique/.test(sql)) return [{ Code: 'PRIME_ANC', Type: 'GAIN', ModeCalcul: 'FIXE', Actif: true, EstSysteme: false }];
+    if (/SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif, TauxDefaut FROM paie\.Rubrique/.test(sql)) return [{ Code: 'PRIME_ANC', Type: 'GAIN', ModeCalcul: 'FIXE', Actif: true, EstSysteme: false }];
     return [{ Id: 1, n: 0, Cloturee: false }];
   } };
 }

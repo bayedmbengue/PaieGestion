@@ -616,6 +616,8 @@ async function openEmploye(id) {
       if (!rubSel || !mtLbl) return;
       const r = rubs.find((x) => String(x.Id) === rubSel.value);
       mtLbl.textContent = r && r.ModeCalcul === 'POURCENTAGE' ? 'Taux (% du salaire de base)' : 'Montant (FCFA)';
+      const mt = $('[name=pr_mt]', root);
+      if (mt && r && r.ModeCalcul === 'POURCENTAGE' && Number(r.TauxDefaut) > 0) mt.value = Number(r.TauxDefaut);   // taux de la rubrique, modifiable
     };
     if (rubSel) { rubSel.addEventListener('change', syncRubLabel); syncRubLabel(); }
     if ($('#pr_add', root)) $('#pr_add', root).onclick = () => {
@@ -1330,7 +1332,7 @@ async function tabRubriquesCatalogue() {
       const g = r.Type === 'GAIN';
       const isSys = !!r.EstSysteme;
       return `<tr><td><b>${esc(r.Code)}</b>${isSys ? ' <span class="badge">Système</span>' : ''}</td><td>${esc(r.Libelle)}</td><td>${esc(TYPE_RUB[r.Type] || r.Type)}</td>
-        <td>${esc(MODE_RUB[r.ModeCalcul] || r.ModeCalcul || 'Montant fixe')}${r.Type === 'RETENUE' ? `<br><span class="muted">${r.BaseRetenue === 'BRUT_IMPOSABLE' ? 'sur brut imposable' : 'sur net après impôt'}${r.Echelonne ? ' · prêt échelonné' : ''}</span>` : (g && r.ProrataJours ? '<br><span class="muted">au prorata des jours travaillés</span>' : '')}</td>
+        <td>${esc(MODE_RUB[r.ModeCalcul] || r.ModeCalcul || 'Montant fixe')}${r.ModeCalcul === 'POURCENTAGE' && Number(r.TauxDefaut) > 0 ? ` : <b>${esc(String(Number(r.TauxDefaut)).replace('.', ','))} %</b>` : ''}${r.Type === 'RETENUE' ? `<br><span class="muted">${r.BaseRetenue === 'BRUT_IMPOSABLE' ? 'sur brut imposable' : 'sur net après impôt'}${r.Echelonne ? ' · prêt échelonné' : ''}</span>` : (g && r.ProrataJours ? '<br><span class="muted">au prorata des jours travaillés</span>' : '')}</td>
         <td>${g ? yes(r.Imposable) : '—'}</td><td>${g ? yes(r.SoumisCotisation) : '—'}</td><td>${g ? yes(r.SoumisCfceTrimf) : '—'}</td>
         <td class="n">${g && Number(r.PlafondExoneration) > 0 ? fmt(r.PlafondExoneration) : ''}</td>
         <td>${esc(r.CompteComptable || '')}</td><td class="n">${r.Ordre}</td>
@@ -1350,6 +1352,8 @@ async function tabRubriquesCatalogue() {
         ${inp('Libellé *', 'Libelle', v.Libelle || '', 'text', 'required maxlength="100"')}
         ${r ? `<label class="f"><span>Type</span><input value="${esc(TYPE_RUB[v.Type] || v.Type)}" disabled></label>` : sel('Type', 'Type', [['GAIN', 'Gain (prime, indemnité…)'], ['RETENUE', 'Retenue (acompte, prêt…)']], v.Type)}
         ${isSys ? `<label class="f"><span>Mode de calcul</span><input value="${esc(MODE_RUB[v.ModeCalcul] || v.ModeCalcul)}" disabled></label>` : sel('Mode de calcul', 'ModeCalcul', [['FIXE', 'Montant fixe mensuel'], ['POURCENTAGE', 'Pourcentage du salaire de base'], ['VARIABLE', 'Variable (saisie mensuelle)'], ['HEURES', 'En heures (heures supplémentaires)']], v.ModeCalcul || 'FIXE')}
+        <div id="rtx" class="span2" style="${v.ModeCalcul === 'POURCENTAGE' && !isSys ? '' : 'display:none'}">${inp('Taux (% du salaire de base)', 'TauxDefaut', v.TauxDefaut == null ? '' : Number(v.TauxDefaut), 'number', 'min="0.01" max="100" step="any"')}
+          <p class="muted" style="margin:4px 0 0">Montant = salaire de base × taux. Ce taux est repris à chaque affectation de la rubrique à un agent ; il reste modifiable agent par agent (Rubriques de paie &gt; Affectations, fiche de l'employé ou « Montants par agent »).</p></div>
         <div id="rmaj" class="span2" style="${v.ModeCalcul === 'HEURES' && !isSys ? '' : 'display:none'}">${inp('Majoration (%) : montant = heures × taux horaire × (1 + majoration)', 'Majoration', v.Majoration == null ? '' : v.Majoration, 'number', 'min="0" max="300" step="any"')}
           <p class="muted" style="margin:4px 0 0">Taux horaire = salaire de base ÷ heures mensuelles du contrat (173,33 h). Vérifiez les majorations avec votre convention collective.</p></div>
         ${sel('Compte comptable', 'CompteComptable', accounts, v.CompteComptable || '')}
@@ -1379,7 +1383,10 @@ async function tabRubriquesCatalogue() {
         const typeSel = $('[name=Type]', root);
         if (typeSel) typeSel.addEventListener('change', () => { $('#rgain', root).style.display = typeSel.value === 'GAIN' ? '' : 'none'; $('#rret', root).style.display = typeSel.value === 'RETENUE' ? '' : 'none'; });
         const modeSel = $('[name=ModeCalcul]', root);
-        if (modeSel) modeSel.addEventListener('change', () => { $('#rmaj', root).style.display = modeSel.value === 'HEURES' ? '' : 'none'; });
+        // champ masqué = désactivé (sinon une valeur invalide cachée bloquerait l'enregistrement)
+        const syncTx = () => { const on = !!modeSel && modeSel.value === 'POURCENTAGE'; $('#rtx', root).style.display = on ? '' : 'none'; $('[name=TauxDefaut]', root).disabled = !on; };
+        syncTx();
+        if (modeSel) modeSel.addEventListener('change', () => { $('#rmaj', root).style.display = modeSel.value === 'HEURES' ? '' : 'none'; syncTx(); });
       },
     });
   };
@@ -1455,6 +1462,8 @@ async function tabRubriquesAffectations() {
           $('#aff_pret', root).style.display = isPret ? '' : 'none';
           $('[name=Montant]', root).required = !isPct && !isPret;
           $('[name=Taux]', root).required = !!isPct;
+          // nouvelle affectation : taux de la rubrique proposé (modifiable)
+          if (isPct && !r && Number(cur.TauxDefaut) > 0) $('[name=Taux]', root).value = Number(cur.TauxDefaut);
           $('[name=MontantPret]', root).required = isPret;
           $('[name=DureeMois]', root).required = isPret;
           const info = () => {

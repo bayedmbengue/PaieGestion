@@ -219,7 +219,7 @@ async function analyserAffectations(db, lu) {
     const e = emps.get(String(v.Matricule || '').trim().toUpperCase());
     if (!v.Matricule) erreurs.push('Matricule manquant'); else if (!e) erreurs.push(`Matricule inconnu ou employé inactif « ${v.Matricule} »`);
     const conv = (k, f) => { try { return f(v[k]); } catch (err) { erreurs.push(`${k} : ${err.message}`); return null; } };
-    const montant = conv('Montant', T.enNombre); const taux = conv('Taux', T.enNombre);
+    const montant = conv('Montant', T.enNombre); let taux = conv('Taux', T.enNombre);
     const debut = conv('DateDebut', T.enDate); const fin = conv('DateFin', T.enDate);
     const pret = conv('MontantPret', T.enNombre); const duree = conv('DureeMois', T.enNombre);
     const r = v.Rubrique ? parCode.get(String(v.Rubrique).trim().toUpperCase()) || parLib.get(T.cle(v.Rubrique)) : null;
@@ -233,7 +233,8 @@ async function analyserAffectations(db, lu) {
         if (!(pret > 0) || !(duree >= 1)) erreurs.push(`${r.Libelle} : indiquez le montant du prêt et la durée en mois`);
         detail = `prêt ${pret || 0} FCFA sur ${duree || 0} mois`;
       } else if (r.ModeCalcul === 'POURCENTAGE') {
-        if (!(taux > 0 && taux <= 100)) erreurs.push(`${r.Libelle} : indiquez un taux entre 0 et 100 (colonne « Taux (%) »)`);
+        if (taux == null && Number(r.TauxDefaut) > 0) taux = Number(r.TauxDefaut);   // colonne vide : taux par défaut de la rubrique
+        if (!(taux > 0 && taux <= 100)) erreurs.push(`${r.Libelle} : indiquez un taux entre 0 et 100 (colonne « Taux (%) », ou un taux par défaut sur la rubrique)`);
         detail = `${String(taux || 0).replace('.', ',')} %`;
       } else if (r.ModeCalcul === 'HEURES') {
         erreurs.push(`${r.Libelle} : rubrique en heures, à importer dans les variables du mois`);

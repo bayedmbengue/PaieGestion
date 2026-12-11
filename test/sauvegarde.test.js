@@ -93,6 +93,7 @@ test('diagnostic : chaque contrôle donne un état ; une erreur SQL n\'arrête p
       if (/COL_LENGTH\(N'paie\.Entreprise', N'TreiziemeActif'\)/.test(sql)) return [{ c: 1, n: 1 }];
       if (/OBJECT_ID\(N'paie\.ExclusionPaie'/.test(sql)) return [{ t: 1 }];
       if (/OBJECT_ID\(N'paie\.RemboursementPret'/.test(sql)) return [{ t: 1, c: 1 }];
+      if (/COL_LENGTH\(N'paie\.Rubrique', N'TauxDefaut'\)/.test(sql)) return [{ c: 9 }];
       if (/SELECT ConventionCode, PrimeAncienneteAuto FROM paie\.Entreprise/.test(sql)) return [{ ConventionCode: null, PrimeAncienneteAuto: false }];
       if (/ParametreLegal WHERE Verifie=0/.test(sql)) return [{ p: 3, i: 0, t: 6 }];
       if (/FROM paie\.ArchiveBulletin a JOIN/.test(sql)) return [];

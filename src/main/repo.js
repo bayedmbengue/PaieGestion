@@ -241,7 +241,7 @@ async function deactivateEmploye(db, id, user) {
 /** Rubriques saisissables ; la prime d'ancienneté est retirée quand la convention la calcule automatiquement. */
 async function listRubriquesSaisie(db) {
   const rows = await db.query(
-    "SELECT Id, Code, Libelle, Type, ModeCalcul, Majoration, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne FROM paie.Rubrique WHERE Actif = 1 AND Type IN (N'GAIN', N'RETENUE') AND EstSysteme = 0 AND Code <> N'SALBASE' ORDER BY Ordre, Id");
+    "SELECT Id, Code, Libelle, Type, ModeCalcul, Majoration, TauxDefaut, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne FROM paie.Rubrique WHERE Actif = 1 AND Type IN (N'GAIN', N'RETENUE') AND EstSysteme = 0 AND Code <> N'SALBASE' ORDER BY Ordre, Id");
   if (!rows.some((r) => r.Code === 'PRIME_ANC') || !(await primeAncAuto((t, x) => db.query(t, x)))) return rows;
   return rows.filter((r) => r.Code !== 'PRIME_ANC');
 }
@@ -249,7 +249,7 @@ async function listRubriquesSaisie(db) {
 // ───────────────────────── Rubriques de paie ─────────────────────────
 const listRubriques = (db) => db.query(`
   SELECT r.Id, r.Code, r.Libelle, r.Type, r.ModeCalcul, r.Imposable, r.SoumisCotisation, r.SoumisCfceTrimf,
-         r.PlafondExoneration, r.BaseRetenue, r.Echelonne, r.ProrataJours, r.Majoration, r.Ordre, r.CompteComptable, r.EstSysteme, r.Actif
+         r.PlafondExoneration, r.BaseRetenue, r.Echelonne, r.ProrataJours, r.Majoration, r.TauxDefaut, r.Ordre, r.CompteComptable, r.EstSysteme, r.Actif
   FROM paie.Rubrique r ORDER BY r.Ordre, r.Id`);
 
 /** Plafond d'exonération mensuel (ParametreLegal EXO_<CODE> tenu synchronisé s'il existe déjà). */
@@ -283,6 +283,14 @@ function majorationValue(mode, v) {
   return n;
 }
 
+/** Taux par défaut (%) d'une rubrique en pourcentage : vide = aucun ; sinon entre 0 et 100. */
+function tauxDefautValue(mode, v) {
+  if (mode !== 'POURCENTAGE' || v === undefined || v === null || String(v).trim() === '') return null;
+  const t = Number(String(v).replace(',', '.'));
+  if (!(t > 0 && t <= 100)) throw new Error('Le taux par défaut doit être compris entre 0 et 100 %.');
+  return Math.round(t * 10000) / 10000;
+}
+
 async function saveRubrique(db, d, user) {
   const libelle = str(d.Libelle, 100);
   if (!libelle) throw new Error('Le libellé est obligatoire.');
@@ -308,11 +316,12 @@ async function saveRubrique(db, d, user) {
       if (mode === 'HEURES' && !gain) throw new Error('Le calcul en heures est réservé aux gains (heures supplémentaires).');
       const maj = majorationValue(mode, d.Majoration);
       const prorata = gain && d.ProrataJours && mode !== 'HEURES' ? 1 : 0;
+      const tx = tauxDefautValue(mode, d.TauxDefaut);
       await db.query(`UPDATE paie.Rubrique
         SET Libelle=@l, ModeCalcul=@mc, Imposable=@i, SoumisCotisation=@s, SoumisCfceTrimf=@cf,
-            PlafondExoneration=@pl, BaseRetenue=@br, Echelonne=@ec, ProrataJours=@pj, Majoration=@mj, Ordre=@o, CompteComptable=@cc, Actif=@a
+            PlafondExoneration=@pl, BaseRetenue=@br, Echelonne=@ec, ProrataJours=@pj, Majoration=@mj, TauxDefaut=@tx, Ordre=@o, CompteComptable=@cc, Actif=@a
         WHERE Id=@id`,
-        { l: libelle, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, o: ordre, cc: compte, a: d.Actif === false ? 0 : 1, id });
+        { l: libelle, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, tx, o: ordre, cc: compte, a: d.Actif === false ? 0 : 1, id });
       if (gain && d.PlafondExoneration !== undefined) await syncExonerationParam(db, cur.Code, plafond);
     } else {
       // rubrique système : seuls le libellé, l'ordre et le compte comptable sont modifiables
@@ -336,13 +345,14 @@ async function saveRubrique(db, d, user) {
   if (mode === 'HEURES' && !gain) throw new Error('Le calcul en heures est réservé aux gains (heures supplémentaires).');
   const maj = majorationValue(mode, d.Majoration);
   const prorata = gain && d.ProrataJours && mode !== 'HEURES' ? 1 : 0;
+  const tx = tauxDefautValue(mode, d.TauxDefaut);
   let newId = null;
   try {
     const ins = await db.query(`INSERT INTO paie.Rubrique
-      (Code, Libelle, Type, ModeCalcul, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne, ProrataJours, Majoration, Ordre, CompteComptable, EstSysteme)
+      (Code, Libelle, Type, ModeCalcul, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne, ProrataJours, Majoration, TauxDefaut, Ordre, CompteComptable, EstSysteme)
       OUTPUT INSERTED.Id
-      VALUES (@c,@l,@t,@mc,@i,@s,@cf,@pl,@br,@ec,@pj,@mj,@o,@cc,0)`,
-      { c: code, l: libelle, t: d.Type, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, o: ordre, cc: compte });
+      VALUES (@c,@l,@t,@mc,@i,@s,@cf,@pl,@br,@ec,@pj,@mj,@tx,@o,@cc,0)`,
+      { c: code, l: libelle, t: d.Type, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, tx, o: ordre, cc: compte });
     newId = ins[0] ? ins[0].Id : null;
     if (newId && compte) await syncCompteRubrique(db, newId, d.Type, compte);
   } catch (err) {
@@ -390,7 +400,7 @@ async function saveEmployeRubrique(db, d, user) {
   if (!debut) throw new Error('La date de début est obligatoire.');
   if (fin && fin < debut) throw new Error('La date de fin doit être postérieure ou égale à la date de début.');
 
-  const rInfo = (await db.query('SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif FROM paie.Rubrique WHERE Id = @id', { id: rub }))[0];
+  const rInfo = (await db.query('SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif, TauxDefaut FROM paie.Rubrique WHERE Id = @id', { id: rub }))[0];
   if (rInfo && rInfo.Code === 'PRIME_ANC' && d.Actif !== false && (await primeAncAuto((t, x) => db.query(t, x)))) throw new Error(MSG_PRIME_AUTO);
   if (!rInfo || !rInfo.Actif || rInfo.EstSysteme || !['GAIN', 'RETENUE'].includes(rInfo.Type)) {
     throw new Error('Rubrique invalide, inactive ou système.');
@@ -399,7 +409,8 @@ async function saveEmployeRubrique(db, d, user) {
   // Remboursement de prêt : montant total + durée en mois → mensualité automatique, fin d'affectation = dernier mois du prêt
   const isPret = !!rInfo.Echelonne && rInfo.Type === 'RETENUE';
   let montant = isPct ? null : num(d.Montant);
-  const taux = isPct ? num(d.Taux) : null;
+  // taux laissé vide : celui de la rubrique (taux par défaut), s'il est défini
+  const taux = isPct ? (d.Taux == null || String(d.Taux).trim() === '' ? num(rInfo.TauxDefaut) : num(d.Taux)) : null;
   let montantPret = null;
   let dureeMois = null;
   if (isPret) {

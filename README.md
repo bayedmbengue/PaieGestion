@@ -172,3 +172,7 @@ Migration `sql/migration_14.sql` (appliquée au démarrage) : remboursements de 
 - Rapports > **Comparaison M-1** (et bouton « Écarts M-1 » de la paie) ; la clôture rappelle le nombre d'écarts.
 - Rapports > **Par rubrique** ; bulletins avec **cumuls de l'année**.
 - Prêts : **Échéancier** (Rubriques de paie > Affectations), **remboursement anticipé**, **solde**. La mensualité suit le reste dû.
+
+## 18. Taux par défaut des rubriques en pourcentage
+
+Migration `sql/migration_15.sql` (appliquée au démarrage). Dans le catalogue des rubriques, une rubrique « Pourcentage du salaire de base » porte un **taux** : il est proposé à chaque affectation (et repris à l'import quand la colonne « Taux (%) » est vide), puis reste modifiable agent par agent. Changer ce taux ne modifie pas les affectations déjà enregistrées.
