@@ -380,7 +380,7 @@ async function pageAccueil() {
   const [empR, travailR, entR, attenteR, approuvesR, paramsR, saveR] = await Promise.all([
     settle(api('emp:list')), settle(api('per:ouverte')), settle(api('ent:get')),
     settle(api('conge:list', { statut: 'DEMANDE' })), settle(api('conge:list', { annee: now.getFullYear(), statut: 'APPROUVE' })),
-    settle(api('params:list')), settle(can('admin') ? api('backup:reminder') : Promise.resolve(null)),
+    settle(api('params:list')), settle(api('backup:reminder')),
   ]);
   const emps = empR.ok ? empR.v : [];
   const travail = travailR.ok ? travailR.v : null;
@@ -420,56 +420,89 @@ async function pageAccueil() {
   }
   const etapes = [['Ouverture', !!per], ['Calcul', rows.length > 0], ['Clôture', !!(per && per.Cloturee)]];
 
-  const kpi = (label, value, sub, unit = '') => `<div class="dk"><div class="kl">${label}</div><div class="kv">${value}${unit && value !== '—' ? ` <small>${unit}</small>` : ''}</div><div class="ks">${sub}</div></div>`;
+  const pastille = (bg, fg, ic, label, value, unit, sub) => `<div class="acc-k"><div class="acc-ic" style="background:${bg};color:${fg}">${icon(ic, 26)}</div><div><div class="l">${label}</div><div class="v">${value}${unit && value !== '—' ? `<small>${unit}</small>` : ''}</div><div class="s">${sub}</div></div></div>`;
   const synth = [
     ['Salaire brut', 'Brut'], ['Cotisations salariales', 'TotalCotisSalariales', true], ['Impôt sur le revenu (IR)', 'ImpotRevenu', true],
     ['TRIMF', 'TRIMF', true], ['Autres retenues', 'AutresRetenues', true],
   ];
-  const ligneConge = (c, detail) => `<tr><td><b>${esc(c.Nom)}</b> ${esc(c.Prenom)}</td><td class="muted">${esc(c.Type)}</td><td class="n muted">${detail}</td></tr>`;
+  // Liste « À traiter » : sauvegarde, paramètres, congés à valider, absents du jour
+  const save = saveR.ok ? saveR.v : null;
+  const aTraiter = [];
+  if (save && save.aFaire && can('admin')) aTraiter.push(['#FDEFD9', '#D9822B', 'db', `<b>Sauvegarde</b> : ${save.derniere ? `la dernière date de ${save.jours} jour(s)` : 'aucune sauvegarde de la base'}`, 'Sauvegarder', 'backup']);
+  if (nonVerif) aTraiter.push(['#FDE7E7', '#C0392B', 'alert', `<b>${nonVerif} paramètre(s) légal(aux)</b> non vérifié(s) : bulletins indicatifs`, can('admin') ? 'Contrôler' : '', 'params']);
+  if (attente.length) aTraiter.push(['#E3F4EC', '#087F5B', 'calendar', `<b>${attente.length} congé(s)</b> en attente de validation`, 'Traiter', 'conges']);
+  if (absents.length) aTraiter.push(['#E3EEFB', '#2F6FB5', 'users', `<b>${absents.length} absent(s)</b> aujourd'hui : ${absents.slice(0, 2).map((c) => `${esc(c.Nom)} ${esc(c.Prenom)} (${esc(c.Type).toLowerCase()})`).join(', ')}${absents.length > 2 ? '…' : ''}`, 'Voir', 'conges']);
+  const heure = now.getHours();
+  const prenom = String(state.user.nom || '').trim().split(/\s+/)[0] || '';
+  const dateCourte = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(now);
+  const derniere = save && save.derniere && save.derniere.date ? new Date(save.derniere.date) : null;
+  const derniereTxt = derniere && !Number.isNaN(derniere.getTime())
+    ? `${derniere.toLocaleDateString('fr-FR')} à ${derniere.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : null;
 
-  $('#page').innerHTML = `<div class="dash">
-    <div class="dhead"><div><h1>Tableau de bord</h1>
-      <p>${esc(dateLongue.charAt(0).toUpperCase() + dateLongue.slice(1))}${entreprise ? ' · ' + esc(entreprise) : ''}</p></div>
-      <span class="sp"></span>
-      ${can('write') ? `<button data-q="emp-new">${icon('plus', 15)} Nouvel employé</button>` : ''}
-      <button class="p" data-go="paie">${esc(perAction)}</button></div>
-    ${saveR.ok && saveR.v && saveR.v.aFaire ? `<div class="dnote">${icon('db', 15)}<span><b>${saveR.v.derniere ? `Dernière sauvegarde il y a ${saveR.v.jours} jour(s).` : 'Aucune sauvegarde de la base.'}</b> Une panne de l'ordinateur qui héberge SQL Server ferait perdre la paie.</span><a href="#" data-backup>Sauvegarder</a></div>` : ''}
-    ${nonVerif ? `<div class="dnote">${icon('alert', 15)}<span><b>${nonVerif} paramètre(s) légal(aux) non vérifié(s).</b> Les bulletins calculés avec ces valeurs restent indicatifs.</span>${can('admin') ? '<a href="#" data-go="params">Contrôler</a>' : ''}</div>` : ''}
-    <section class="dperiod">
-      <div><div class="kl">Période de paie</div><div class="pt">${esc(nomPer)} ${perStatut}</div><div class="muted">${perTexte}</div></div>
-      <ol class="steps">${etapes.map(([t, ok], i) => `<li class="${ok ? 'done' : ''}"><span>${ok ? '✓' : i + 1}</span>${t}</li>`).join('<li class="sep" aria-hidden="true"></li>')}</ol>
-    </section>
-    <div class="dkpis">
-      ${kpi('Effectif actif', fmt(emps.length), `${cadres} cadre(s), ${emps.length - cadres} non-cadre(s)`)}
-      ${kpi('Masse salariale brute', fcfa('Brut'), rows.length ? esc(nomPer) : 'Paie non calculée', 'FCFA')}
-      ${kpi('Net à payer', fcfa('Net'), rows.length ? `${rows.length} bulletin(s)` : 'Paie non calculée', 'FCFA')}
-      ${kpi('Coût employeur', fcfa('CoutEmployeur'), rows.length ? `Charges patronales : ${fmt(sum('TotalCotisPatronales'))}` : 'Paie non calculée', 'FCFA')}
+  $('#page').innerHTML = `<div class="acc">
+    <div class="acc-head"><div class="acc-title">${icon('chart', 24)}<h1>Tableau de bord</h1></div><span class="sp"></span>
+      <span class="acc-chip" title="${esc(dateLongue)}${entreprise ? ' · ' + esc(entreprise) : ''}">${icon('calendar', 15)} ${esc(dateCourte)}</span>
+      ${can('admin') ? `<button class="acc-btn" data-backup>${icon('db', 15)} Sauvegarder</button>` : ''}
+      ${can('write') ? `<button class="acc-btn p" data-q="emp-new">${icon('plus', 15)} Nouvel employé</button>` : ''}</div>
+    <div class="acc-kpis">
+      ${pastille('#E3F4EC', '#087F5B', 'users', 'Effectif actif', fmt(emps.length), '', `${cadres} cadre(s) · ${emps.length - cadres} non-cadre(s)`)}
+      ${pastille('#FDEFD9', '#D9822B', 'wallet', 'Masse salariale brute', fcfa('Brut'), 'FCFA', rows.length ? `Paie de ${esc(nomPer.toLowerCase())}` : 'Paie non calculée')}
+      ${pastille('#E3EEFB', '#2F6FB5', 'file', 'Net à payer', fcfa('Net'), 'FCFA', rows.length ? `${rows.length} bulletin(s)` : 'Paie non calculée')}
+      ${pastille('#F1E6F8', '#8A3FB5', 'chart', 'Coût employeur', fcfa('CoutEmployeur'), 'FCFA', rows.length ? `Charges patronales : ${fmt(sum('TotalCotisPatronales'))}` : 'Paie non calculée')}
     </div>
-    <div class="dgrid">
-      <section class="dcard"><div class="dch"><h3>Synthèse de la paie — ${esc(nomPer)}</h3><span class="sp"></span><a href="#" data-go="paie">Journal de paie</a></div>
-        ${rows.length ? `<table class="dtab"><tbody>
+    <section class="acc-hero"><div class="txt">
+      <h2>${heure < 18 ? 'Bonjour' : 'Bonsoir'}${prenom ? ', ' + esc(prenom) : ''} !</h2>
+      <p>Bienvenue dans votre espace de gestion de la paie.</p><div class="bar"></div>
+      <div class="per"><div><div class="acc-pt">Paie de <b>${esc(nomPer.toLowerCase())}</b> ${perStatut} · ${perTexte}</div>
+        <div class="acc-steps">${etapes.map(([t, ok], i) => `<span class="${ok ? 'ok' : ''}">${ok ? '✓' : i + 1} ${t}</span>`).join('<i></i>')}</div></div>
+        <button class="acc-btn p" data-go="paie">${esc(perAction)}</button></div>
+    </div>${ACCUEIL_ILLUSTRATION}</section>
+    <div class="acc-grid">
+      <section class="acc-card"><h3>Synthèse de la paie — ${esc(nomPer.toLowerCase())}<a href="#" data-go="paie">Journal de paie →</a></h3>
+        ${rows.length ? `<table><tbody>
           ${synth.map(([l, k, moins]) => `<tr><td>${l}</td><td class="n">${moins ? '− ' : ''}${fmt(sum(k))}</td></tr>`).join('')}
-          <tr class="dtot"><td>Net à payer</td><td class="n">${fmt(sum('Net'))}</td></tr>
+          <tr class="t"><td>Net à payer</td><td class="n">${fmt(sum('Net'))}</td></tr>
           <tr><td>Charges patronales</td><td class="n">${fmt(sum('TotalCotisPatronales'))}</td></tr>
-          <tr class="dtot"><td>Coût total employeur</td><td class="n">${fmt(sum('CoutEmployeur'))}</td></tr>
-        </tbody></table><p class="dfoot">Montants en FCFA · ${rows.length} bulletin(s)</p>`
-          : `<p class="dempty">${jr.ok ? `Aucun bulletin pour ${esc(nomPer)}.` : 'Impossible de charger la paie.'}</p>`}</section>
-      <div class="dstack">
-        <section class="dcard"><div class="dch"><h3>Congés en attente de validation</h3><span class="dcount">${attente.length}</span><span class="sp"></span>${attente.length ? '<a href="#" data-go="conges">Traiter</a>' : ''}</div>
-          ${attente.length ? `<table class="dtab"><tbody>${attente.slice(0, 5).map((c) => ligneConge(c, `${fmtDate(c.DateDebut)} → ${fmtDate(c.DateFin)}`)).join('')}</tbody></table>${attente.length > 5 ? `<p class="dfoot">et ${attente.length - 5} autre(s) demande(s)</p>` : ''}`
-            : `<p class="dempty">${attenteR.ok ? 'Aucune demande en attente.' : 'Impossible de charger les congés.'}</p>`}</section>
-        <section class="dcard"><div class="dch"><h3>Absents aujourd'hui</h3><span class="dcount">${absents.length}</span></div>
-          ${absents.length ? `<table class="dtab"><tbody>${absents.slice(0, 5).map((c) => ligneConge(c, `jusqu'au ${fmtDate(c.DateFin)}`)).join('')}</tbody></table>`
-            : `<p class="dempty">${approuvesR.ok ? 'Aucune absence aujourd’hui.' : 'Impossible de charger les absences.'}</p>`}</section>
-      </div>
-    </div></div>`;
+          <tr class="t"><td>Coût total employeur</td><td class="n">${fmt(sum('CoutEmployeur'))}</td></tr>
+        </tbody></table><p class="acc-note">Montants en FCFA · ${rows.length} bulletin(s)</p>`
+          : `<p class="acc-empty">${jr.ok ? `Aucun bulletin pour ${esc(nomPer.toLowerCase())}.` : 'Impossible de charger la paie.'}</p>`}</section>
+      <section class="acc-card"><h3>À traiter <span class="acc-cnt">${aTraiter.length}</span></h3>
+        ${aTraiter.length ? `<div class="acc-list">${aTraiter.map(([bg, fg, ic, txt, lien, cible]) => `<div class="acc-item"><span class="dot" style="background:${bg};color:${fg}">${icon(ic, 15)}</span><span>${txt}</span>${lien ? (cible === 'backup' ? `<a href="#" data-backup>${lien}</a>` : `<a href="#" data-go="${cible}">${lien}</a>`) : ''}</div>`).join('')}</div>`
+          : '<p class="acc-empty">Rien à traiter pour le moment.</p>'}</section>
+    </div>
+    <div class="acc-foot"><span class="i">i</span>${derniereTxt ? `Dernière sauvegarde : ${esc(derniereTxt)}` : (can('admin') ? 'Aucune sauvegarde enregistrée' : esc(entreprise || ''))}<em>PaieGestion, la paie en toute sérénité.</em></div>
+  </div>`;
 
   document.querySelectorAll('#page [data-go]').forEach((a) => { a.onclick = (ev) => { ev.preventDefault(); if (a.dataset.go === 'paie') { state.annee = refA; state.mois = refM; } go(a.dataset.go); }; });
   const q = { 'emp-new': () => { go('employes'); guard(openEmploye)(null); } };
-  const lienSave = $('#page [data-backup]');
-  if (lienSave) lienSave.onclick = (ev) => { ev.preventDefault(); state.paramTab = 'backup'; go('params'); };
-  document.querySelectorAll('#page [data-q]').forEach((b) => { b.onclick = () => q[b.dataset.q](); });
+  document.querySelectorAll('#page [data-backup]').forEach((x) => { x.onclick = (ev) => { ev.preventDefault(); state.paramTab = 'backup'; go('params'); }; });
+  document.querySelectorAll('#page [data-q]').forEach((x) => { x.onclick = () => q[x.dataset.q](); });
 }
+
+/** Illustration de la page d'accueil (dessin vectoriel : immeuble de bureaux, arbres, bulletin de paie). */
+const ACCUEIL_ILLUSTRATION = (() => {
+  const g = [];
+  for (let r = 0; r < 6; r += 1) for (let c = 0; c < 4; c += 1) g.push(`<rect x="${445 + c * 38}" y="${138 + r * 40}" width="26" height="26" rx="2" fill="#B9DDCD"/>`);
+  for (let r = 0; r < 9; r += 1) g.push(`<line x1="590" x2="730" y1="${70 + (r + 1) * 33}" y2="${70 + (r + 1) * 33}" stroke="#E9F6F0" stroke-width="2.5"/>`);
+  for (let c = 0; c < 3; c += 1) g.push(`<line x1="${625 + c * 35}" x2="${625 + c * 35}" y1="70" y2="400" stroke="#E9F6F0" stroke-width="2.5"/>`);
+  for (let r = 0; r < 8; r += 1) g.push(`<rect x="748" y="${82 + r * 38}" width="44" height="24" rx="2" fill="#9ACDB8"/>`);
+  const arbres = [[470, 330, 60], [520, 345, 48], [835, 330, 62], [880, 350, 50], [700, 365, 40]].map(([x, y, r]) => `<g><rect x="${x - 4}" y="${y}" width="8" height="${420 - y}" fill="#6B4E2E"/><circle cx="${x}" cy="${y - r * 0.4}" r="${r}" fill="#2E8B57"/><circle cx="${x - r * 0.45}" cy="${y - r * 0.1}" r="${r * 0.7}" fill="#3DA56A"/><circle cx="${x + r * 0.4}" cy="${y - r * 0.65}" r="${r * 0.6}" fill="#5CBF7E"/></g>`).join('');
+  const lignes = [110, 95, 120, 85, 100].map((w, i) => `<rect x="18" y="${72 + i * 24}" width="${w}" height="8" rx="4" fill="#E1EAE6"/><rect x="160" y="${72 + i * 24}" width="32" height="8" rx="4" fill="#C9D8D2"/>`).join('');
+  return `<svg class="art" viewBox="0 0 900 400" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+    <defs><linearGradient id="acc-sky" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#E9F5F0"/><stop offset="1" stop-color="#CFEADF"/></linearGradient>
+      <linearGradient id="acc-glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5FB89A"/><stop offset="1" stop-color="#0B6B4D"/></linearGradient>
+      <linearGradient id="acc-fade" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset=".28" stop-color="#fff" stop-opacity="0"/></linearGradient>
+      <filter id="acc-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0B3D2C" flood-opacity=".18"/></filter></defs>
+    <rect width="900" height="400" fill="url(#acc-sky)"/><circle cx="760" cy="80" r="46" fill="#F7D774" opacity=".55"/>
+    <rect x="430" y="120" width="170" height="280" fill="#DDEFE7"/>
+    <rect x="560" y="40" width="250" height="360" fill="#F6FBF9"/><rect x="560" y="40" width="250" height="14" fill="#E3F0EA"/>
+    <rect x="590" y="70" width="140" height="330" fill="url(#acc-glass)"/>${g.join('')}${arbres}
+    <g filter="url(#acc-sh)" transform="translate(300 92) rotate(-6)"><rect width="210" height="250" rx="14" fill="#fff"/>
+      <rect x="18" y="20" width="90" height="12" rx="6" fill="#087F5B"/><rect x="18" y="40" width="130" height="8" rx="4" fill="#C9D8D2"/>${lignes}
+      <rect x="18" y="200" width="174" height="32" rx="8" fill="#E6F4EE"/><rect x="30" y="212" width="60" height="8" rx="4" fill="#087F5B"/><rect x="132" y="210" width="48" height="12" rx="6" fill="#07543F"/></g>
+    <g filter="url(#acc-sh)" transform="translate(470 262)"><circle r="30" fill="#F2C46D"/><circle r="22" fill="#F7D774"/><circle r="10" fill="none" stroke="#C9952B" stroke-width="3"/></g>
+    <rect width="900" height="400" fill="url(#acc-fade)"/></svg>`;
+})();
 
 // ───────────── Employés ─────────────
 async function pageEmployes() {
