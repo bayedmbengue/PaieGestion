@@ -44,10 +44,13 @@ function openBrowser(url) {
 
 // « node server.js --reseau » : serveur HTTPS pour plusieurs postes du réseau local (voir src/web/certificat.js)
 const RESEAU = process.argv.includes('--reseau');
+// « node server.js --dev » : code fixe 000000 accepté comme second facteur (développement, poste local uniquement)
+const CODE_DEV = process.argv.includes('--dev') ? '000000' : null;
 
 (async () => {
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
+  if (RESEAU && CODE_DEV) console.log('Option --dev ignorée en mode réseau : la double authentification reste complète.');
   if (RESEAU) {
     const cert = require('./src/web/certificat');
     const conf = cert.lireConfig();
@@ -68,7 +71,8 @@ const RESEAU = process.argv.includes('--reseau');
     openBrowser(`https://localhost:${port}/`);
     return;
   }
-  host = createWebHost({ config, Database, openDatabase, cleanCfg, version: pkg.version, onIdle: () => shutdown(0) });
+  host = createWebHost({ config, Database, openDatabase, cleanCfg, version: pkg.version, onIdle: () => shutdown(0), codeDev: CODE_DEV });
+  if (CODE_DEV) console.log(`*** MODE DÉVELOPPEMENT : code de double authentification fixe ${CODE_DEV}. Ne pas utiliser en production. ***`);
   await host.init();
   const port = await host.listen();
   const url = `http://127.0.0.1:${port}/?k=${host.token}`;

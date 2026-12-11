@@ -31,7 +31,7 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
   // (réduite, ordinateur verrouillé) : un délai court arrêtait le serveur en plein travail (« Failed to fetch »).
   onIdle = () => {}, idleMs = 3 * 60 * 60 * 1000, byeMs = 15000, firstPingMs = 120000, checkMs = 2000,
   // Mode réseau : { port, pfx (Buffer), passphrase, noms: [noms d'hôte supplémentaires] } ; null = mode poste
-  reseau = null, sessionMs = 12 * 60 * 60 * 1000 }) {
+  reseau = null, codeDev = null, sessionMs = 12 * 60 * 60 * 1000 }) {
   let db = null;
   // Sessions : mode poste = une seule ; mode réseau = une par navigateur (cookie « paies »)
   const als = new AsyncLocalStorage();
@@ -52,6 +52,7 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
   const need = makeNeed(() => cur().user, () => { cur().user = null; });
   registerApi(handle, {
     db: () => db, user: () => cur().user, setUser: (u) => { cur().user = u; }, session: () => cur(), need, version,
+    codeDev: reseau ? null : codeDev,
     // Fichiers : téléchargés par le navigateur
     saveFile: async (name, _filters, content) => ({
       saved: true,

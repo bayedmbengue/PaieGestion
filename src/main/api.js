@@ -63,7 +63,8 @@ function registerApi(handle, E) {
   const ouvrirSession = async (u, via) => {
     E.setUser({ id: u.Id, login: u.Login, nom: u.NomComplet, role: u.Role, mustChange: !!u.DoitChangerMdp,
       // double authentification obligatoire pour les administrateurs
-      must2fa: u.Role === 'ADMIN' && !u.TotpActif, dfa: !!u.TotpActif, vu: Date.now() });
+      // (mode développement « --dev » : pas d'activation imposée, le code fixe tient lieu de second facteur)
+      must2fa: u.Role === 'ADMIN' && !u.TotpActif && !E.codeDev, dfa: !!u.TotpActif, vu: Date.now() });
     await db.query('UPDATE paie.Utilisateur SET DernierLogin = SYSDATETIME() WHERE Id = @id', { id: u.Id });
     await repo.audit(db, E.user(), 'CONNEXION', 'Utilisateur', u.Id, via || null);
     return E.user();
@@ -96,7 +97,7 @@ function registerApi(handle, E) {
       throw new Error('Identifiant ou mot de passe incorrect.');
     }
     throttle.ok(key);
-    if (u.TotpActif) {
+    if (u.TotpActif || (E.codeDev && u.Role === 'ADMIN')) {
       // mot de passe correct : le code de l'application d'authentification est encore demandé
       E.setUser(null);
       ses().pending = { u, at: Date.now(), essais: 0 };
@@ -114,7 +115,9 @@ function registerApi(handle, E) {
     const r = (await db.query('SELECT TotpSecret, TotpActif, TotpDernierPas, TotpCodesSecours FROM paie.Utilisateur WHERE Id = @id', { id: p.u.Id }))[0];
     const saisi = String(code || '').trim();
     let via = null;
-    if (/^\d{6}$/.test(saisi.replace(/\s/g, ''))) {
+    if (E.codeDev && saisi.replace(/\s/g, '') === E.codeDev) {
+      via = 'code fixe de développement (--dev)';
+    } else if (/^\d{6}$/.test(saisi.replace(/\s/g, ''))) {
       const pas = r && r.TotpActif ? totp.verifier(r.TotpSecret, saisi, { dernierPas: r.TotpDernierPas }) : null;
       if (pas != null) { await db.query('UPDATE paie.Utilisateur SET TotpDernierPas = @p WHERE Id = @id', { p: pas, id: p.u.Id }); via = 'double authentification'; }
     } else if (r && r.TotpActif) {

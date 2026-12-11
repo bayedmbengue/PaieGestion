@@ -166,6 +166,7 @@ Migration `sql/migration_14.sql` (appliquée au démarrage) : remboursements de 
 
 ### Mode réseau HTTPS (plusieurs postes)
 - Sur le serveur : `node server.js --reseau` (port 8443 ; `--port 9443` pour un autre). Les adresses à ouvrir depuis les postes s'affichent (`https://NOM-DU-SERVEUR:8443/`). Ouvrir le port dans le pare-feu Windows.
+- **Développement uniquement :** `node server.js --dev` accepte le code fixe `000000` comme second facteur (et n'impose pas l'activation). Un avertissement s'affiche dans la fenêtre cmd ; l'option est ignorée avec `--reseau`. Ne pas l'utiliser en production.
 - Chaque navigateur a sa propre session ; cookie `Secure`, HSTS ; noms d'hôte contrôlés ; la connexion SQL ne se configure que sur le serveur ou par un administrateur.
 - Certificat : celui de votre organisation dans `%PROGRAMDATA%\PaieGestion\reseau.json` (`{"certificat": "C:\\...\\paie.pfx", "motDePasse": "...", "noms": ["paie.mon-sfd.sn"]}`) ; sinon un certificat auto-signé est créé au premier lancement, avec un fichier `.cer` à installer sur les postes (Autorités de certification racines de confiance) pour supprimer l'avertissement.
 - Le mode poste (`node server.js` sans option) reste inchangé : 127.0.0.1 seulement, jeton de lancement.
