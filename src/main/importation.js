@@ -27,6 +27,8 @@ const COLS_EMPLOYES = [
   ['ModePaiement', 'Mode de paiement', ['modepaiement', 'paiement'], false], ['Banque', 'Banque', [], false],
   ['NumeroCompte', 'N° de compte', ['compte', 'numerocompte', 'ndecompte', 'rib'], false],
   ['Poste', 'Poste', ['emploi', 'fonction'], false], ['Departement', 'Service', ['departement', 'service'], false],
+  ['Nationalite', 'Nationalité', ['nationalite'], false], ['TypePiece', "Type de pièce d'identité", ['typepiece', 'piece', 'typedepiece'], false],
+  ['NombreEpouses', "Nombre d'épouses", ['epouses', 'nombreepouses', 'nombredepouse', 'nombredepouses'], false],
 ];
 const SIT = { c: 'C', celibataire: 'C', m: 'M', marie: 'M', mariee: 'M', d: 'D', divorce: 'D', divorcee: 'D', v: 'V', veuf: 'V', veuve: 'V' };
 const MODE = { virement: 'VIREMENT', especes: 'ESPECES', espece: 'ESPECES', cheque: 'CHEQUE', mobile: 'MOBILE', mobilemoney: 'MOBILE', wave: 'MOBILE', orangemoney: 'MOBILE' };
@@ -77,12 +79,15 @@ function ligneEmploye(l, refs) {
   for (const def of COLS_EMPLOYES) {
     const [k] = def;
     if (['DateNaissance', 'DateEmbauche', 'DateAnciennete'].includes(k)) d[k] = lire(def, T.enDate);
-    else if (['SalaireBase', 'NombreEnfants', 'NombreParts'].includes(k)) d[k] = lire(def, T.enNombre);
+    else if (['SalaireBase', 'NombreEnfants', 'NombreParts', 'NombreEpouses'].includes(k)) d[k] = lire(def, T.enNombre);
     else if (['EstCadre', 'ConjointTravaille'].includes(k)) d[k] = lire(def, T.enBool);
     else d[k] = texte(valeur(l, def));
     if (def[3] && (d[k] == null || d[k] === '')) erreurs.push(`${def[1]} manquant`);
   }
   d.Matricule = d.Matricule.slice(0, 20);
+  // colonnes de l'état 1024 vides ou absentes : la valeur de la fiche est conservée
+  for (const k of ['Nationalite', 'TypePiece', 'NombreEpouses']) if (d[k] == null || d[k] === '') d[k] = undefined;
+  if (d.TypePiece) d.TypePiece = /^cni$|identit/i.test(d.TypePiece) ? "CARTE NATIONALE D'IDENTITE" : d.TypePiece.toUpperCase();
   if (d.Sexe) { const s = d.Sexe.toUpperCase()[0]; d.Sexe = s === 'M' || s === 'H' ? 'M' : s === 'F' ? 'F' : ''; }
   d.SituationFamiliale = d.SituationFamiliale ? SIT[T.cle(d.SituationFamiliale)] : 'C';
   if (!d.SituationFamiliale) { erreurs.push('Situation familiale : C, M, D ou V'); d.SituationFamiliale = 'C'; }
@@ -316,7 +321,7 @@ const TYPES = {
   employes: {
     nom: 'employés',
     modele: async () => T.modeleCsv(COLS_EMPLOYES.map((c) => c[1]), [[
-      'M101', 'DIOP', 'Awa', 'F', '14/03/1990', '1 234 1990 00123', '77 000 00 00', 'Dakar', '01/02/2024', '', 'CDI', '350000', '', '', 'non', 'M', '2', 'oui', '', '', '', 'Virement', 'CBAO', 'SN012 01001 000000000000 00', 'Comptable', 'Finances',
+      'M101', 'DIOP', 'Awa', 'F', '14/03/1990', '1 234 1990 00123', '77 000 00 00', 'Dakar', '01/02/2024', '', 'CDI', '350000', '', '', 'non', 'M', '2', 'oui', '', '', '', 'Virement', 'CBAO', 'SN012 01001 000000000000 00', 'Comptable', 'Finances', 'Sénégalaise', "Carte nationale d'identité", '',
     ]]),
   },
   variables: {

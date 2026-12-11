@@ -743,7 +743,19 @@ function tableToCsvLines(columns, rows, totals) {
 }
 
 function reportToCsv(report) {
-  const lines = tableToCsvLines(report.columns, report.rows, report.totals);
+  const lines = [];
+  if (report.infoBlock && report.infoBlock.length) {
+    lines.push(csvCell(report.title), csvCell(report.subtitle || ''));
+    for (const i of report.infoBlock) lines.push(`${csvCell(i.label)};${csvCell(i.value)}`);
+    lines.push('');
+  }
+  if (report.firstTable && report.firstTable.rows && report.firstTable.rows.length) {
+    lines.push(csvCell(report.firstTable.title));
+    lines.push(...tableToCsvLines(report.firstTable.columns, report.firstTable.rows, report.firstTable.totals));
+    lines.push('');
+  }
+  if (report.mainTitle) lines.push(csvCell(report.mainTitle));
+  lines.push(...tableToCsvLines(report.columns, report.rows, report.totals));
   if (report.secondaryTable && report.secondaryTable.rows && report.secondaryTable.rows.length) {
     lines.push('');
     lines.push(csvCell(report.secondaryTable.title));
@@ -772,6 +784,10 @@ function reportToHtml(report, entreprise = {}, editedAt = new Date().toISOString
   const kpiHtml = report.kpis && report.kpis.length
     ? `<div class="kpis">${report.kpis.map((k) => `<div class="kpi"><div class="kl">${esc(k.label)}</div><div class="kv">${esc(k.value)}</div></div>`).join('')}</div>`
     : '';
+  const infoHtml = report.infoBlock && report.infoBlock.length
+    ? `<div class="info">${report.infoBlock.map((i) => `<div><span>${esc(i.label)}</span><b>${esc(i.value)}</b></div>`).join('')}</div>` : '';
+  const firstHtml = report.firstTable && report.firstTable.rows && report.firstTable.rows.length
+    ? `<h3>${esc(report.firstTable.title)}</h3>${renderHtmlTable(report.firstTable.columns, report.firstTable.rows, report.firstTable.totals)}` : '';
   const secHtml = report.secondaryTable && report.secondaryTable.rows && report.secondaryTable.rows.length
     ? `<h3>${esc(report.secondaryTable.title)}</h3>${renderHtmlTable(report.secondaryTable.columns, report.secondaryTable.rows, report.secondaryTable.totals)}`
     : '';
@@ -798,6 +814,8 @@ function reportToHtml(report, entreprise = {}, editedAt = new Date().toISOString
   td { padding: 3.5px 5px; border-bottom: 1px solid #DCE5E1; font-size: 8.8px; }
   tbody tr:nth-child(even) { background: #F7FAF9; }
   tr.tot td { font-weight: bold; background: #EEF3F1; border-top: 1.5px solid #087F5B; border-bottom: 1.5px solid #087F5B; }
+  .info { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px 14px; border: 1px solid #C5D3CE; background: #F3F6F5; padding: 6px 8px; margin-bottom: 8px; }
+  .info div { display: flex; justify-content: space-between; gap: 8px; font-size: 9px; } .info span { color: #444; }
   footer { margin-top: 12px; font-size: 8.5px; color: #555; display: flex; justify-content: space-between; border-top: 1px solid #DDD; padding-top: 5px; }
   </style></head><body>
   <header>
@@ -811,7 +829,9 @@ function reportToHtml(report, entreprise = {}, editedAt = new Date().toISOString
       <div class="s">${esc(report.subtitle)}</div>
     </div>
   </header>
-  ${kpiHtml}
+  ${infoHtml || kpiHtml}
+  ${firstHtml}
+  ${report.mainTitle && report.rows.length ? `<h3>${esc(report.mainTitle)}</h3>` : ''}
   ${report.rows.length ? renderHtmlTable(report.columns, report.rows, report.totals) : `<p class="s">${esc(report.emptyMessage || 'Aucune donnée.')}</p>`}
   ${secHtml}
   <footer><span>PaieGestion — Montants en francs CFA (FCFA)</span><span>Édité le ${esc(fmtDate(editedAt))}</span></footer>

@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const CHANNELS = new Set([
   'auth:status', 'auth:createAdmin', 'auth:login', 'auth:logout', 'auth:changePassword',
-  'auth:verify2fa', 'auth:totpStart', 'auth:totpConfirm', 'auth:totpStatus', 'auth:totpNewCodes', 'auth:totpDisable', 'users:reset2fa',
+  'decl:1024', 'decl:1024Save', 'auth:verify2fa', 'auth:totpStart', 'auth:totpConfirm', 'auth:totpStatus', 'auth:totpNewCodes', 'auth:totpDisable', 'users:reset2fa',
   'emp:list', 'emp:get', 'emp:save', 'emp:deactivate', 'emp:parts',
   'rub:list', 'rub:all', 'rub:save', 'emprub:list', 'emprub:save', 'emprub:close', 'emprub:delete',
   'per:get', 'per:open', 'per:close', 'per:archive', 'per:ouverte', 'per:reopen', 'var:list', 'var:save', 'var:delete', 'pres:list', 'pres:save', 'pres:delete', 'cumul:list', 'cumul:save', 'cumul:delete', 'cumul:import',

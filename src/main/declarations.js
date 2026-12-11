@@ -45,6 +45,7 @@ function base(type, titre, f, meta, extra) {
 }
 
 function buildDeclaration(type, rawRows, f, meta = {}) {
+  if (type === 'decl_1024') return require('./etat1024').build(rawRows, f, meta);
   const rows = prepare(rawRows);
   const n = rows.length;
   const tot = (keys) => (n ? { Matricule: `Total (${n})`, ...sum(rows, keys) } : null);
@@ -124,34 +125,6 @@ function buildDeclaration(type, rawRows, f, meta = {}) {
     });
   }
 
-  if (type === 'decl_1024') {
-    const s = sum(rows, ['Brut', 'TotalCotisSalariales', 'BrutImposable', 'ImpotRevenu', 'TRIMF', 'Net', 'CfcePat']);
-    const rec = [
-      { Rubrique: 'Nombre de salariés', Valeur: n },
-      { Rubrique: 'Total des rémunérations brutes versées', Valeur: s.Brut },
-      { Rubrique: 'Total des cotisations sociales salariales', Valeur: s.TotalCotisSalariales },
-      { Rubrique: 'Total du revenu brut imposable', Valeur: s.BrutImposable },
-      { Rubrique: 'Total de l\'IR retenu', Valeur: s.ImpotRevenu },
-      { Rubrique: 'Total de la TRIMF retenue', Valeur: s.TRIMF },
-      { Rubrique: 'Total de la CFCE (employeur)', Valeur: s.CfcePat },
-    ];
-    return {
-      type, title: 'État récapitulatif annuel des salaires versés (État 1024)',
-      subtitle: sub(`Exercice ${f.annee} — état de travail à reporter sur l'imprimé ou la télé-procédure de la DGID`, meta),
-      filenameBase: `Etat_1024_${f.annee}`, landscape: true,
-      emptyMessage: `Aucun bulletin trouvé pour l'exercice ${f.annee}.`,
-      kpis: [{ label: 'Salariés', value: String(n) }, { label: 'Rémunérations brutes', value: `${fmtMoney(s.Brut)} FCFA` }, { label: 'IR retenu', value: `${fmtMoney(s.ImpotRevenu)} FCFA` }, { label: 'TRIMF retenue', value: `${fmtMoney(s.TRIMF)} FCFA`, tone: 'ok' }],
-      columns: [...ident, { key: 'NumeroCSS', label: 'N° CSS' }, { key: 'DateEmbauche', label: 'Embauche', format: 'date' }, { key: 'DateSortie', label: 'Sortie', format: 'date' },
-        { key: 'NbMois', label: 'Mois', align: 'n', format: 'num' }, money('Brut', 'Rémunération brute'), money('TotalCotisSalariales', 'Cotis. sociales sal.'),
-        money('BrutImposable', 'Revenu imposable'), money('ImpotRevenu', 'IR retenu'), money('TRIMF', 'TRIMF'), money('Net', 'Net payé', { bold: true })],
-      rows, totals: tot(['Brut', 'TotalCotisSalariales', 'BrutImposable', 'ImpotRevenu', 'TRIMF', 'Net']),
-      secondaryTable: {
-        title: 'Récapitulatif de l\'exercice',
-        columns: [{ key: 'Rubrique', label: 'Rubrique', bold: true }, { key: 'Valeur', label: 'Valeur', align: 'n', format: 'money' }],
-        rows: rec.map((x, i) => (i === 0 ? { ...x, Valeur: x.Valeur } : x)), totals: null,
-      },
-    };
-  }
   throw new Error(`Déclaration inconnue : ${type}`);
 }
 

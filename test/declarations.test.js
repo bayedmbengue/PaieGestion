@@ -20,7 +20,7 @@ test('les 6 déclarations sont des types de rapport connus', () => {
 });
 
 test('chaque déclaration se construit, s\'exporte en CSV et en PDF (HTML)', () => {
-  for (const t of DECL_TYPES) {
+  for (const t of DECL_TYPES.filter((x) => x !== 'decl_1024')) {   // état 1024 : test dédié (test/etat1024.test.js)
     const r = buildReport(t, raw, f, {});
     assert.equal(r.rows.length, 2, t);
     assert.ok(r.totals && r.kpis.length, t);
@@ -46,14 +46,10 @@ test('IPM : part salariale + part patronale', () => {
   assert.equal(r.totals.IpmTotal, 2 * (12500 + 15000));
 });
 
-test('État 1024 : annuel par défaut (janvier à décembre) et récapitulatif de l\'exercice', () => {
+test('État 1024 : annuel par défaut (janvier à décembre)', () => {
   const nf = normalizeFilters('decl_1024', { annee: 2026 });
   assert.equal(nf.moisDebut, 1);
   assert.equal(nf.moisFin, 12);
-  const r = buildReport('decl_1024', raw, nf, {});
-  assert.match(r.title, /1024/);
-  assert.equal(r.filenameBase, 'Etat_1024_2026');
-  assert.equal(r.secondaryTable.rows[0].Valeur, 2);                   // nombre de salariés
 });
 
 test('déclaration mensuelle : le mois demandé est celui du filtre', () => {

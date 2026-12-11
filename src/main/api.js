@@ -316,7 +316,7 @@ function registerApi(handle, E) {
   handle('conge:soldeInit', 'write', (employeId, solde, dateIso) => repo.setSoldeInitial(db, Number(employeId), solde, dateIso, E.user()));
 
   // ── Comptabilité
-  handle('compta:ecritures', 'read', (periodeId) => repo.ecrituresPeriode(db, Number(periodeId)));
+  handle('compta:ecritures', 'read', (periodeId, opts) => repo.ecrituresOptions(db, Number(periodeId), opts || {}));
   handle('compta:reverser', 'read', (periodeId) => repo.reversementsPeriode(db, Number(periodeId)));
   handle('compta:plan', 'read', () => repo.listPlan(db));
   handle('compta:planSave', 'admin', (d) => repo.savePlanCompte(db, d, E.user()));
@@ -329,12 +329,12 @@ function registerApi(handle, E) {
   const csvNum = (n) => String(Number(n || 0)).replace('.', ',');
   const frDate = (iso) => String(iso).slice(0, 10).split('-').reverse().join('/');
 
-  handle('compta:csv', 'export', async (periodeId) => {
-    const e = await repo.ecrituresPeriode(db, Number(periodeId));
+  handle('compta:csv', 'export', async (periodeId, opts) => {
+    const e = await repo.ecrituresOptions(db, Number(periodeId), opts || {});
     if (e.vide) throw new Error('Aucun bulletin pour cette période : calculez la paie avant d\'exporter les écritures.');
     const lines = [['Date', 'Journal', 'Pièce', 'Compte', 'Libellé', 'Débit', 'Crédit'].map(csvCell).join(';')]
       .concat(e.lignes.map((l) => [frDate(e.date), e.journal, e.piece, l.compte, l.libelle, csvNum(l.debit), csvNum(l.credit)].map(csvCell).join(';')));
-    const name = `Ecritures_paie_${e.periode.Annee}-${String(e.periode.Mois).padStart(2, '0')}.csv`;
+    const name = `Ecritures_paie_${e.periode.Annee}-${e.cumul ? '01-' : ''}${String(e.periode.Mois).padStart(2, '0')}${e.regroupe ? '_par_compte' : ''}.csv`;
     await repo.audit(db, E.user(), 'EXPORT_COMPTA', 'PeriodePaie', Number(periodeId), name);
     return E.saveFile(name, [{ name: 'CSV', extensions: ['csv'] }], '\uFEFF' + lines.join('\r\n'));
   });
@@ -351,6 +351,9 @@ function registerApi(handle, E) {
 
   // ── Rapports (requêtes en lecture seule, exports soumis au droit 'export')
   handle('rapport:filters', 'read', () => rapportsRepo.getFilterOptions(db));
+  // État 1024 : dates de versement, quittances, observations, ajustement et commissions (art. 185 CGI)
+  handle('decl:1024', 'read', (annee) => require('./etat1024').saisies(db, Number(annee)));
+  handle('decl:1024Save', 'paie', (annee, d) => require('./etat1024').enregistrer(db, Number(annee), d || {}, E.user(), repo.audit));
   handle('rapport:data', 'read', async (type, filters) => (await rapportsRepo.runReport(db, String(type || ''), filters || {})).report);
   handle('rapport:csv', 'export', async (type, filters) => {
     const { report } = await rapportsRepo.runReport(db, String(type || ''), filters || {});

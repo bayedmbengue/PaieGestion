@@ -516,10 +516,14 @@ async function openEmploye(id) {
       ${inp('Matricule *', 'Matricule', e.Matricule, 'text', 'required maxlength="20"')}
       ${inp('Nom *', 'Nom', e.Nom, 'text', 'required')}${inp('Prénom *', 'Prenom', e.Prenom, 'text', 'required')}
       ${sel('Sexe', 'Sexe', [['', '—'], ['M', 'Masculin'], ['F', 'Féminin']], e.Sexe || '')}
-      ${inp('Date de naissance', 'DateNaissance', e.DateNaissance || '', 'date')}${inp('N° CNI', 'NumeroCNI', e.NumeroCNI || '')}
+      ${inp('Date de naissance', 'DateNaissance', e.DateNaissance || '', 'date')}${inp('Nationalité', 'Nationalite', e.Nationalite == null ? 'Sénégalaise' : e.Nationalite, 'text', 'maxlength="50" list="dl_nat"')}
+      <datalist id="dl_nat"><option value="Sénégalaise"><option value="Malienne"><option value="Guinéenne"><option value="Gambienne"><option value="Mauritanienne"><option value="Ivoirienne"><option value="Française"></datalist>
+      ${sel("Type de pièce d'identité", 'TypePiece', [['', '—'], ["CARTE NATIONALE D'IDENTITE", "Carte nationale d'identité"], ['PASSEPORT', 'Passeport'], ['CARTE CONSULAIRE', 'Carte consulaire'], ['CARTE DE SEJOUR', 'Carte de séjour'], ['AUTRE', 'Autre']], e.TypePiece || (id ? '' : "CARTE NATIONALE D'IDENTITE"))}
+      ${inp('N° de la pièce', 'NumeroCNI', e.NumeroCNI || '', 'text', 'maxlength="30"')}
       ${inp('Téléphone', 'Telephone', e.Telephone || '')}${inp('Adresse', 'Adresse', e.Adresse || '', 'text', '', 'span2')}
       ${sel('Situation familiale', 'SituationFamiliale', [['C', 'Célibataire'], ['M', 'Marié(e)'], ['D', 'Divorcé(e)'], ['V', 'Veuf/Veuve']], e.SituationFamiliale)}
       ${inp("Nombre d'enfants", 'NombreEnfants', e.NombreEnfants, 'number', 'min="0" max="20"')}
+      ${inp("Nombre d'épouses (état 1024)", 'NombreEpouses', e.NombreEpouses == null ? '' : e.NombreEpouses, 'number', 'min="0" max="4"')}
       ${inp('Nombre de parts (IR) — calculé, modifiable', 'NombreParts', e.NombreParts, 'number', 'min="1" max="5" step="0.5"')}
       ${chk('Conjoint(e) qui travaille', 'ConjointTravaille', e.ConjointTravaille)}
       ${chk('Cadre (IPRES complémentaire)', 'EstCadre', e.EstCadre)}${inp('N° IPRES', 'NumeroIPRES', e.NumeroIPRES || '')}${inp('N° CSS', 'NumeroCSS', e.NumeroCSS || '')}
@@ -640,6 +644,13 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.8.0', 'Décembre 2026', [
+    "Comptabilité : écritures regroupées par compte (débit et crédit compensés), pour le mois ou en cumul depuis janvier ; l'export CSV suit le choix.",
+    "Déclarations > État 1024 au format DGID : effectifs et salaires par nationalité, versements mensuels (dates et quittances saisies, ajustement), une ligne par salarié.",
+    "Fiche employé : nationalité, type de pièce d'identité, nombre d'épouses.",
+    "Rubriques en pourcentage : taux défini sur la rubrique, proposé à chaque affectation.",
+    "Connexion par mot de passe seul (double authentification retirée) ; menu avec des titres de groupe plus visibles.",
+  ]],
   ['1.7.0', 'Décembre 2026', [
     "Mode réseau HTTPS : « node server.js --reseau » sert PaieGestion à plusieurs postes, chacun avec sa session (certificat de l'organisation ou auto-signé).",
     "Rapports > « Comparaison M-1 » : agents dont le net varie (5 % par défaut), nouveaux, sans bulletin, rubriques qui changent ; rappel avant la clôture.",
@@ -1907,17 +1918,24 @@ async function comptaBarre() {
 async function tabEcritures(periode) {
   const body = $('#cbody');
   if (!periode) { body.innerHTML = '<p class="empty">Période non ouverte : calculez d\'abord la paie.</p>'; return; }
-  const e = await api('compta:ecritures', periode.Id);
+  const opts = { regroupe: state.comptaRegroupe === 'compte', cumul: state.comptaCumul === 'annee' };
+  const e = await api('compta:ecritures', periode.Id, opts);
   if (e.vide) { body.innerHTML = '<p class="empty">Aucun bulletin pour cette période : calculez d\'abord la paie.</p>'; return; }
   if (can('export')) $('#cbtn').innerHTML = '<button id="cx">Exporter les écritures (CSV)</button>';
+  const moisTxt = e.cumul ? `Cumul de janvier à ${MOIS[periode.Mois - 1].toLowerCase()} ${periode.Annee} (${e.nbMois} mois)` : `${MOIS[periode.Mois - 1]} ${periode.Annee}`;
   body.innerHTML = `${e.sansCompte.length ? `<div class="banner"><b>${e.sansCompte.length} rubrique(s) sans compte attribué</b> (compte par défaut utilisé) : ${e.sansCompte.map(esc).join(' ; ')}. Attribuez-leur un compte dans « Comptes et paramètres ».</div>` : ''}
-    <div class="bar"><span>Journal <b>${esc(e.journal)}</b> — Pièce <b>${esc(e.piece)}</b> — Date <b>${fmtDate(e.date)}</b></span><span class="sp"></span>
-    ${e.equilibre ? '<span class="badge ok">Écriture équilibrée</span>' : '<span class="badge err">Écriture NON équilibrée</span>'}${periode.Cloturee ? ' <span class="badge ok">Période clôturée</span>' : ' <span class="badge warn">Période ouverte</span>'}</div>
-    <div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th><th>Libellé</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
-    ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td class="muted">${esc(l.compteLibelle)}</td><td>${esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('')}
+    <div class="bar">
+      <label class="inl">Présentation <select id="cgrp"><option value="rubrique">Détail par rubrique</option><option value="compte" ${opts.regroupe ? 'selected' : ''}>Regroupé par compte</option></select></label>
+      <label class="inl">Période <select id="ccum"><option value="mois">Le mois</option><option value="annee" ${opts.cumul ? 'selected' : ''}>Cumul depuis janvier</option></select></label>
+      <span class="sp"></span>${e.equilibre ? '<span class="badge ok">Écriture équilibrée</span>' : '<span class="badge err">Écriture NON équilibrée</span>'}${e.cumul ? '' : periode.Cloturee ? ' <span class="badge ok">Période clôturée</span>' : ' <span class="badge warn">Période ouverte</span>'}</div>
+    <p class="muted" style="margin:0 0 8px">${esc(moisTxt)} — Journal <b>${esc(e.journal)}</b> — Pièce <b>${esc(e.piece)}</b> — Date <b>${fmtDate(e.date)}</b>${e.regroupe ? ' — <b>une ligne par compte</b> (débit et crédit compensés)' : ''}</p>
+    <div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th><th>${e.regroupe ? 'Rubriques regroupées' : 'Libellé'}</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
+    ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td class="muted">${esc(l.compteLibelle)}</td><td>${e.regroupe ? `<span class="muted">${esc(l.libelles.join(' · '))}</span>` : esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('')}
     <tr class="tot"><td colspan="3">Total</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td></tr></tbody></table></div>
-    <p class="muted">Écriture globale de la paie du mois (OD). Les comptes sont des propositions SYSCOHADA à faire valider par votre comptable.</p>`;
-  if ($('#cx')) $('#cx').onclick = guard(async () => { const r = await api('compta:csv', periode.Id); if (r.saved) toast('Fichier CSV enregistré.'); });
+    <p class="muted">Écriture globale de la paie (OD). Les comptes sont des propositions SYSCOHADA à faire valider par votre comptable.</p>`;
+  $('#cgrp').onchange = () => { state.comptaRegroupe = $('#cgrp').value; guard(tabEcritures)(periode); };
+  $('#ccum').onchange = () => { state.comptaCumul = $('#ccum').value; guard(tabEcritures)(periode); };
+  if ($('#cx')) $('#cx').onclick = guard(async () => { const r = await api('compta:csv', periode.Id, opts); if (r.saved) toast('Fichier CSV enregistré.'); });
 }
 
 async function tabReverser(periode) {
@@ -2023,7 +2041,7 @@ const DECL_AIDE = {
   decl_cfce: 'Contribution à la charge de l\'employeur, calculée sur la masse salariale soumise.',
   decl_ipres_css: 'Cotisations salariales et patronales IPRES (régime général et cadres) et cotisations patronales CSS (prestations familiales, accidents du travail).',
   decl_ipm: 'Cotisations salariales et patronales à l\'institut de prévoyance maladie.',
-  decl_1024: 'État récapitulatif annuel des salaires versés : choisissez l\'exercice. La mise en forme officielle de la DGID est à vérifier avant dépôt.',
+  decl_1024: 'État récapitulatif annuel (DGID) : choisissez l\'exercice. Les montants viennent des bulletins ; saisissez les dates de versement, les numéros de quittance et, s\'il y a lieu, l\'ajustement et les commissions avec « Versements et quittances ».',
 };
 const declPayload = (tab) => (tab === 'decl_1024' ? { annee: state.declAnnee, moisDebut: 1, moisFin: 12 } : { annee: state.declAnnee, moisDebut: state.declDebut, moisFin: state.declFin });
 
@@ -2037,6 +2055,7 @@ async function pageDeclarations() {
       <input id="da" type="number" value="${state.declAnnee}" min="2000" max="2100" title="Année">
       ${annuel ? '' : `<label class="muted">de</label><select id="dm1" title="Mois de début">${moisOpts(state.declDebut)}</select><label class="muted">à</label><select id="dm2" title="Mois de fin">${moisOpts(state.declFin)}</select>`}
       <span class="sp"></span>
+      ${annuel && can('paie') ? '<button id="d_vers">Versements et quittances…</button>' : ''}
       ${can('export') ? '<button id="d_csv">Exporter CSV</button><button class="p" id="d_pdf">Exporter PDF</button>' : ''}
     </div>
     <p class="muted" style="margin:4px 0 8px">${esc(DECL_AIDE[tab])}</p>
@@ -2049,8 +2068,15 @@ async function pageDeclarations() {
     const kpis = rep.kpis && rep.kpis.length ? `<div class="kpis">${rep.kpis.map((k) => `<div class="kpi ${esc(k.tone || '')}"><div class="kl">${esc(k.label)}</div><div class="kv">${esc(k.value)}</div></div>`).join('')}</div>` : '';
     const sec = rep.secondaryTable && rep.secondaryTable.rows && rep.secondaryTable.rows.length
       ? `<h3 class="rap-sec">${esc(rep.secondaryTable.title)}</h3>${renderRapTable(rep.secondaryTable.columns, rep.secondaryTable.rows, rep.secondaryTable.totals, '', 'none')}` : '';
-    $('#d_body').innerHTML = `<div class="bar" style="margin-bottom:8px"><h2>${esc(rep.title)}</h2></div><p class="rap-sub">${esc(rep.subtitle)}</p>${kpis}${renderRapTable(rep.columns, rep.rows, rep.totals, rep.emptyMessage)}${sec}`;
+    const info = rep.infoBlock && rep.infoBlock.length ? `<div class="info1024">${rep.infoBlock.map((i) => `<div><span>${esc(i.label)}</span><b>${esc(i.value)}</b></div>`).join('')}</div>` : '';
+    const first = rep.firstTable && rep.firstTable.rows && rep.firstTable.rows.length
+      ? `<h3 class="rap-sec">${esc(rep.firstTable.title)}</h3>${renderRapTable(rep.firstTable.columns, rep.firstTable.rows, rep.firstTable.totals, '', 'none')}` : '';
+    const ctl = rep.controle && (rep.controle.ir || rep.controle.trimf || rep.controle.cfce)
+      ? `<div class="banner">Les totaux par salarié et les totaux mensuels diffèrent (IR ${fmt(rep.controle.ir)}, TRIMF ${fmt(rep.controle.trimf)}, CFCE ${fmt(rep.controle.cfce)}). Vérifiez les bulletins.</div>` : '';
+    const main = rep.mainTitle && rep.rows.length ? `<h3 class="rap-sec">${esc(rep.mainTitle)}</h3>` : '';
+    $('#d_body').innerHTML = `<div class="bar" style="margin-bottom:8px"><h2>${esc(rep.title)}</h2></div><p class="rap-sub">${esc(rep.subtitle)}</p>${ctl}${info || kpis}${first}${main}${renderRapTable(rep.columns, rep.rows, rep.totals, rep.emptyMessage)}${sec}`;
   });
+  if ($('#d_vers')) $('#d_vers').onclick = guard(() => openVersements1024(state.declAnnee, refresh));
   $('#da').onchange = () => { state.declAnnee = Number($('#da').value) || state.declAnnee; refresh(); };
   if ($('#dm1')) $('#dm1').onchange = () => { state.declDebut = Number($('#dm1').value); if (state.declFin < state.declDebut) { state.declFin = state.declDebut; $('#dm2').value = state.declFin; } refresh(); };
   if ($('#dm2')) $('#dm2').onchange = () => { state.declFin = Number($('#dm2').value); if (state.declDebut > state.declFin) { state.declDebut = state.declFin; $('#dm1').value = state.declDebut; } refresh(); };
@@ -2058,6 +2084,37 @@ async function pageDeclarations() {
   exp('#d_csv', 'rapport:csv', 'Fichier CSV enregistré.');
   exp('#d_pdf', 'rapport:pdf', 'PDF enregistré.');
   await refresh();
+}
+
+/** État 1024 : dates de versement, quittances, observations, ajustement et commissions de l'exercice. */
+async function openVersements1024(annee, apres) {
+  const d = await api('decl:1024', annee);
+  const aj = (m) => m.Mois === 13;
+  const ligne = (m) => `<tr data-m="${m.Mois}"><td><b>${esc(m.MoisLib)}</b></td>
+    <td class="n">${aj(m) ? `<input class="v_ir" type="number" step="1" value="${m.IR || ''}" style="width:96px">` : fmt(m.IR)}</td>
+    <td class="n">${aj(m) ? `<input class="v_tr" type="number" step="1" value="${m.TRIMF || ''}" style="width:76px">` : fmt(m.TRIMF)}</td>
+    <td class="n">${aj(m) ? `<input class="v_cf" type="number" step="1" value="${m.CFCE || ''}" style="width:88px">` : fmt(m.CFCE)}</td>
+    <td><input class="v_dt" type="date" style="width:140px" value="${esc(m.DateVersement || '')}"></td>
+    <td><input class="v_q" type="text" maxlength="40" value="${esc(m.Quittance || '')}" style="width:96px"></td>
+    <td><input class="v_o" type="text" maxlength="200" value="${esc(m.Observations || '')}" style="width:110px"></td></tr>`;
+  openModal({
+    title: `État 1024 — versements ${annee}`, wide: true,
+    body: `<p class="muted" style="margin-top:0">IR, TRIMF et CFCE viennent des bulletins calculés. Saisissez la date de chaque versement et le numéro de la quittance de la DGID. La ligne « Ajustement » sert à déclarer une régularisation.</p>
+      <div class="tw v1024" style="max-height:none"><table><thead><tr><th>Mois</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">CFCE</th><th>Date du versement</th><th>N° de quittance</th><th>Observations</th></tr></thead>
+      <tbody>${d.mois.map(ligne).join('')}</tbody></table></div>
+      <div class="grid two" style="margin-top:12px">${inp('Commissions, honoraires et redevances versés (art. 185 CGI), FCFA', 'v_comm', d.commissions || '', 'number', 'min="0" step="1"')}</div>`,
+    buttons: [{ label: 'Annuler', onClick: () => true }, {
+      label: 'Enregistrer', cls: 'p', onClick: async () => {
+        const root = document.querySelector('.dlg');
+        const mois = [...root.querySelectorAll('tr[data-m]')].map((tr) => ({
+          Mois: Number(tr.dataset.m), DateVersement: tr.querySelector('.v_dt').value, Quittance: tr.querySelector('.v_q').value, Observations: tr.querySelector('.v_o').value,
+          IR: tr.querySelector('.v_ir') ? tr.querySelector('.v_ir').value : null, TRIMF: tr.querySelector('.v_tr') ? tr.querySelector('.v_tr').value : null, CFCE: tr.querySelector('.v_cf') ? tr.querySelector('.v_cf').value : null,
+        }));
+        await api('decl:1024Save', annee, { mois, commissions: root.querySelector('[name=v_comm]').value });
+        toast('Versements enregistrés.'); if (apres) apres(); return true;
+      },
+    }],
+  });
 }
 
 function rapFiltersPayload(tab) {

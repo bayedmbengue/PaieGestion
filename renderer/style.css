@@ -136,3 +136,8 @@ button.who:hover{background:#F0F5F3}
 .avenant label.radio{display:flex;flex-direction:row;justify-content:flex-start;align-items:flex-start;gap:8px;text-align:left;font-weight:400}
 .avenant label.radio input{width:auto;flex:0 0 auto;margin:3px 0 0;height:auto}
 .dlg a{color:var(--brand);font-weight:500}
+label.inl{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#444;margin-right:12px}
+label.inl select{width:auto}
+.info1024{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 24px;border:1px solid #D5E3DD;background:#F5FAF8;border-radius:8px;padding:10px 14px;margin:6px 0 12px;font-size:13px}
+.info1024 div{display:flex;justify-content:space-between;gap:10px}.info1024 span{color:#555}
+.v1024 td,.v1024 th{padding:6px 8px}.v1024 input{padding:6px 8px}

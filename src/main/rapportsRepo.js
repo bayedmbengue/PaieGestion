@@ -352,6 +352,7 @@ async function runReport(db, type, rawFilters = {}) {
   else if (type === 'annuel' || type === 'historique') raw = await queryBulletinsPeriode(db, f);
   else if (type === 'cotisations') raw = await queryCotisations(db, f);
   else if (type === 'impots') raw = await queryImpots(db, f);
+  else if (type === 'decl_1024') raw = await require('./etat1024').lire(db, f.annee);
   else if (type.startsWith('decl_')) raw = await queryDeclaration(db, f);
   else if (type === 'employes') raw = await queryEmployes(db, f);
   else if (type === 'conges') raw = await queryConges(db, f);

@@ -176,3 +176,18 @@ Migration `sql/migration_14.sql` (appliquée au démarrage) : remboursements de 
 ## 18. Taux par défaut des rubriques en pourcentage
 
 Migration `sql/migration_15.sql` (appliquée au démarrage). Dans le catalogue des rubriques, une rubrique « Pourcentage du salaire de base » porte un **taux** : il est proposé à chaque affectation (et repris à l'import quand la colonne « Taux (%) » est vide), puis reste modifiable agent par agent. Changer ce taux ne modifie pas les affectations déjà enregistrées.
+
+## 19. Comptabilité regroupée par compte et état 1024 (DGID)
+
+Migration `sql/migration_16.sql` (appliquée au démarrage).
+
+### Écritures regroupées par compte
+Comptabilité > Écritures de paie : « Présentation » = détail par rubrique ou **regroupé par compte** (une ligne par compte, débit et crédit compensés, rubriques regroupées indiquées) ; « Période » = le mois ou le **cumul depuis janvier**. L'export CSV suit le choix affiché.
+
+### État 1024
+Déclarations > État 1024 : au format de l'imprimé de la DGID.
+- **En-tête** : effectifs sénégalais et étrangers (hommes, femmes), salaires versés et CFCE par nationalité, commissions et honoraires (art. 185 CGI, saisis).
+- **Versements effectués** : pour chaque mois, IR, TRIMF et CFCE des bulletins, montant global ; date du versement, n° de quittance et observations saisis avec « Versements et quittances… » ; ligne d'ajustement saisie.
+- **Une ligne par salarié** : matricule, type et n° de pièce, civilité, prénom, nom, adresse, nationalité (S/E), sexe, situation, enfants, épouses, parts, mois travaillés, salaire annuel (brut imposable hors avantages en nature), avantages en nature (rubrique AVANTAGE_NAT ou compte 6617), total brut imposable, IR, TRIMF, CFCE, indemnités pour frais d'emploi (part non imposable du brut).
+- Fiche employé : nationalité, type de pièce d'identité, nombre d'épouses (aussi dans l'import des employés).
+- Un avertissement s'affiche si les totaux par salarié et par mois ne concordent pas.
