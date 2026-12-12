@@ -7,10 +7,10 @@ const fmt = (n) => (n == null || n === '' ? '' : new Intl.NumberFormat('fr-FR', 
 const fmtDate = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '');
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 const PERMS = {
-  ADMIN: ['read', 'write', 'paie', 'export', 'admin'], GESTIONNAIRE: ['read', 'write', 'paie', 'export'],
-  COMPTABLE: ['read', 'export'], LECTEUR: ['read'],
+  ADMIN: ['read', 'write', 'paie', 'export', 'admin', 'valider'], GESTIONNAIRE: ['read', 'write', 'paie', 'export'],
+  VALIDATEUR: ['read', 'export', 'valider'], COMPTABLE: ['read', 'export'], LECTEUR: ['read'],
 };
-const ROLE_LABEL = { ADMIN: 'Administrateur', GESTIONNAIRE: 'Gestionnaire de paie', COMPTABLE: 'Comptable', LECTEUR: 'Lecture seule' };
+const ROLE_LABEL = { ADMIN: 'Administrateur', GESTIONNAIRE: 'Gestionnaire de paie', VALIDATEUR: 'Validateur de la paie', COMPTABLE: 'Comptable', LECTEUR: 'Lecture seule' };
 const today = () => new Date().toISOString().slice(0, 10);
 
 const state = {
@@ -63,10 +63,11 @@ function openModal({ title, body, wide, buttons = [], onOpen }) {
   if (onOpen) onOpen($('.db', m));
 }
 const cancelBtn = { label: 'Fermer', onClick: () => true };
-function confirmBox(message, label = 'Confirmer', cls = 'p') {
+/** Demande de confirmation ; `html` : message déjà composé en HTML sûr (pas de donnée saisie non échappée). */
+function confirmBox(message, label = 'Confirmer', cls = 'p', html = false) {
   return new Promise((resolve) => {
     openModal({
-      title: 'Confirmation', body: `<p style="line-height:1.5">${esc(message)}</p>`,
+      title: 'Confirmation', body: `<p style="line-height:1.5">${html ? message : esc(message)}</p>`,
       buttons: [{ label: 'Annuler', onClick: () => { resolve(false); return true; } }, { label, cls, onClick: () => { resolve(true); return true; } }],
     });
     $('[data-x]').onclick = () => { closeModal(); resolve(false); };
@@ -126,10 +127,119 @@ function showLogin(needsAdmin, msg) {
         if (d.password !== d.password2) throw new Error('Les deux mots de passe ne correspondent pas.');
         await api('auth:createAdmin', { Login: d.login, NomComplet: d.nom, Password: d.password });
       }
-      state.user = await api('auth:login', { login: d.login, password: d.password });
-      if (state.user.mustChange) showForcedChange(d.password); else showApp();
+      const r = await api('auth:login', { login: d.login, password: d.password });
+      if (r && r.deuxFacteurs) { showCode2fa(r.login); return; }
+      state.user = r;
+      suiteConnexion(d.password);
     } catch (e) { err(e.message); btn.disabled = false; }
   };
+}
+
+/** Après le mot de passe : changement imposé, puis activation imposée de la double authentification, puis l'application. */
+function suiteConnexion(ancienMdp) {
+  if (state.user.mustChange) showForcedChange(ancienMdp);
+  else if (state.user.must2fa) showActivation2fa();
+  else showApp();
+}
+
+/** Deuxième étape de la connexion : code de l'application d'authentification (ou code de secours). */
+function showCode2fa(login) {
+  $('#root').innerHTML = `<div class="login solo"><form id="tf" class="card" autocomplete="off">
+    <h1>Code de vérification</h1>
+    <p>Ouvrez l'application d'authentification de votre téléphone et saisissez le code à 6 chiffres affiché pour PaieGestion (${esc(login)}).</p>
+    ${inp('Code', 'code', '', 'text', 'required autofocus inputmode="numeric" autocomplete="one-time-code" maxlength="9" style="font-size:22px;letter-spacing:4px;text-align:center"')}
+    <p class="hint">Téléphone perdu ? Saisissez un de vos codes de secours (format XXXX-XXXX).</p>
+    <div id="tmsg"></div>
+    <div class="row"><button class="p" type="submit">Valider</button></div>
+    <p class="dbinfo"><a href="#" id="tf-out">Revenir à l'identifiant</a></p>
+  </form></div>`;
+  $('#tf-out').onclick = guard(async (ev) => { ev.preventDefault(); await api('auth:logout'); showLogin(false); });
+  $('#tf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = $('button[type=submit]', ev.target); btn.disabled = true;
+    try {
+      state.user = await api('auth:verify2fa', { code: formData(ev.target).code });
+      suiteConnexion();
+    } catch (e) {
+      $('#tmsg').innerHTML = `<div class="msg">${esc(e.message)}</div>`; btn.disabled = false;
+      if (/reconnectez-vous|Délai dépassé/.test(e.message)) setTimeout(() => showLogin(false, e.message), 1500);
+    }
+  };
+}
+
+/** QR code (SVG) d'une adresse otpauth://, dessiné localement (aucun service extérieur). */
+function qrSvg(texte) {
+  if (typeof qrcode !== 'function') return '';
+  const q = qrcode(0, 'M'); q.addData(texte); q.make();
+  return q.createSvgTag({ cellSize: 5, margin: 3, scalable: true });
+}
+const secretLisible = (s) => String(s).replace(/(.{4})/g, '$1 ').trim();
+
+/** Écran d'activation (obligatoire pour un administrateur à sa connexion). */
+async function showActivation2fa(depuisCompte = false) {
+  const st = await api('auth:totpStart');
+  const corps = `
+    <ol class="etapes" style="padding-left:18px;line-height:1.6;margin:8px 0 12px">
+      <li>Installez sur votre téléphone une application d'authentification : <b>Google Authenticator</b> ou <b>Microsoft Authenticator</b> (gratuites).</li>
+      <li>Dans l'application, choisissez « Ajouter un compte » puis <b>scannez ce QR code</b>.</li>
+      <li>Saisissez ci-dessous le code à 6 chiffres que l'application affiche.</li></ol>
+    <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+      <div style="width:190px;height:190px;background:#fff;border:1px solid #DCE5E1;border-radius:8px">${qrSvg(st.uri)}</div>
+      <div style="flex:1;min-width:200px"><p class="muted" style="margin:0 0 4px">Impossible de scanner ? Saisissez cette clé dans l'application (type « basé sur l'heure ») :</p>
+        <code style="font-size:15px;letter-spacing:1px;word-break:break-all">${esc(secretLisible(st.secret))}</code></div></div>
+    <form id="af" autocomplete="off" style="margin-top:12px">${inp('Code affiché dans l\'application', 'code', '', 'text', 'required inputmode="numeric" autocomplete="one-time-code" maxlength="7" style="font-size:20px;letter-spacing:4px;text-align:center;max-width:220px"')}<div id="amsg"></div></form>`;
+  const confirmer = async () => {
+    const r = await api('auth:totpConfirm', { code: $('#af').code.value });
+    state.user = r.user;
+    montrerCodesSecours(r.codes, () => (depuisCompte ? true : (showApp(), true)));
+  };
+  if (depuisCompte) {
+    openModal({ title: 'Activer la double authentification', wide: true, body: corps,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Activer', cls: 'p', onClick: async () => { await confirmer(); return false; } }] });
+    return;
+  }
+  $('#root').innerHTML = `<div class="login solo"><div class="card" style="max-width:620px">
+    <h1>Double authentification</h1>
+    <p>Pour protéger les données de paie, les administrateurs se connectent avec leur mot de passe <b>et</b> un code à usage unique affiché sur leur téléphone. Activez-la pour continuer (une seule fois).</p>
+    ${corps}
+    <div class="row"><button class="p" id="aok">Activer et continuer</button></div>
+    <p class="dbinfo"><a href="#" id="af-out">Se déconnecter</a></p></div></div>`;
+  $('#af').onsubmit = (ev) => { ev.preventDefault(); $('#aok').click(); };
+  $('#aok').onclick = async () => {
+    $('#aok').disabled = true;
+    try { await confirmer(); } catch (e) { $('#amsg').innerHTML = `<div class="msg">${esc(e.message)}</div>`; $('#aok').disabled = false; }
+  };
+  $('#af-out').onclick = guard(async (ev) => { ev.preventDefault(); await api('auth:logout'); state.user = null; showLogin(false); });
+}
+
+/** Codes de secours : montrés une seule fois, à imprimer ou recopier. */
+function montrerCodesSecours(codes, ensuite) {
+  openModal({ title: 'Vos codes de secours', wide: true,
+    body: `<p style="margin-top:0">Conservez ces <b>8 codes</b> en lieu sûr (imprimés, dans un coffre). Chacun permet <b>une</b> connexion si vous perdez votre téléphone. Ils ne seront plus affichés.</p>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;font:600 16px/1.2 monospace;margin:10px 0">${codes.map((c) => `<div style="padding:8px;border:1px solid #DCE5E1;border-radius:6px;text-align:center">${esc(c)}</div>`).join('')}</div>
+      <label class="f chk"><input type="checkbox" id="cs_ok"> <span>J'ai conservé ces codes</span></label>`,
+    buttons: [
+      { label: 'Imprimer', onClick: () => { const w = window.open('', '_blank'); if (w) { w.document.write(`<pre style="font:16px monospace">PaieGestion — codes de secours (${esc(state.user.login)})\n\n${codes.join('\n')}</pre>`); w.document.close(); w.print(); } return false; } },
+      { label: 'Copier', onClick: async () => { try { await navigator.clipboard.writeText(codes.join('\n')); toast('Codes copiés.'); } catch (e) { toast('Copie impossible : recopiez-les.', 'warn'); } return false; } },
+      { label: 'Continuer', cls: 'p', onClick: () => { if (!$('#cs_ok').checked) { toast('Cochez « J\'ai conservé ces codes ».', 'warn'); return false; } return ensuite(); } },
+    ] });
+}
+
+/** « Double authentification » de son compte (menu de l'utilisateur). */
+async function openMa2fa() {
+  const st = await api('auth:totpStatus');
+  openModal({ title: 'Double authentification', wide: true,
+    body: st.actif
+      ? `<p style="margin-top:0"><span class="badge ok">Activée</span> La connexion demande votre mot de passe et le code de votre application d'authentification.</p>
+         <p>Codes de secours restants : <b>${st.secoursRestants}</b>${st.secoursRestants <= 2 ? ' <span class="badge warn">à renouveler</span>' : ''}.</p>
+         <form id="tsf" autocomplete="off">${inp('Code actuel de l\'application (pour confirmer)', 'code', '', 'text', 'inputmode="numeric" autocomplete="one-time-code" maxlength="6" style="max-width:220px"')}</form>
+         ${st.obligatoire ? '<p class="muted">Obligatoire pour les administrateurs : elle ne peut pas être désactivée. Nouveau téléphone : demandez à un autre administrateur de la réinitialiser, puis activez-la de nouveau.</p>' : ''}`
+      : `<p style="margin-top:0"><span class="badge">Non activée</span> Ajoutez un code à usage unique, affiché sur votre téléphone, à votre mot de passe : votre compte reste protégé même si votre mot de passe est découvert.</p>`,
+    buttons: st.actif
+      ? [{ label: 'Nouveaux codes de secours', onClick: async () => { const r = await api('auth:totpNewCodes', { code: $('#tsf').code.value }); montrerCodesSecours(r.codes, () => true); return false; } }]
+        .concat(st.obligatoire ? [] : [{ label: 'Désactiver', cls: 'd', onClick: async () => { await api('auth:totpDisable', { code: $('#tsf').code.value }); toast('Double authentification désactivée.'); return true; } }])
+        .concat([{ label: 'Fermer', cls: 'p', onClick: () => true }])
+      : [{ label: 'Fermer', onClick: () => true }, { label: 'Activer', cls: 'p', onClick: () => { showActivation2fa(true); return false; } }] });
 }
 
 const REGLE_MDP = '8 caractères au moins, avec au moins une lettre et un chiffre, sans votre identifiant.';
@@ -171,7 +281,7 @@ function showForcedChange(ancienConnu) {
       verifierNouveauMdp(d.nouveau, d.confirmation);
       state.user = await api('auth:changePassword', { ancien: ancienConnu || d.ancien, nouveau: d.nouveau });
       toast('Mot de passe enregistré.');
-      showApp();
+      if (state.user.must2fa) showActivation2fa(); else showApp();
     } catch (e) { $('#cmsg').innerHTML = `<div class="msg">${esc(e.message)}</div>`; btn.disabled = false; }
   };
 }
@@ -204,6 +314,9 @@ const ICON_PATHS = {
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="M7 4v16l13-8z"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14"/><path d="M12 17h.01"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -218,9 +331,9 @@ const icon = (name, size = 18) => `<svg class="ico" width="${size}" height="${si
 const NAV = [
   { section: null, items: [['accueil', 'Accueil', 'home', 'read']] },
   { section: 'Personnel', items: [['employes', 'Employés', 'users', 'read'], ['conges', 'Congés & absences', 'calendar', 'read']] },
-  { section: 'Paie', items: [['paie', 'Paie mensuelle', 'wallet', 'read'], ['rubriques', 'Rubriques de paie', 'list', 'write']] },
+  { section: 'Paie', items: [['paie', 'Paie mensuelle', 'wallet', 'read'], ['rubriques', 'Rubriques de paie', 'list', 'write'], ['finannee', "Fin d'année", 'flag', 'paie']] },
   { section: 'Comptabilité & déclarations', items: [['compta', 'Comptabilité', 'book', 'export'], ['declarations', 'Déclarations', 'file', 'export'], ['rapports', 'Rapports', 'chart', 'read']] },
-  { section: 'Administration', items: [['params', 'Paramètres', 'settings', 'admin']] },
+  { section: 'Administration', items: [['params', 'Paramètres', 'settings', 'admin'], ['aide', 'Aide', 'help', 'read']] },
 ];
 const PAGES = NAV.flatMap((g) => g.items.map(([id, t, ic, perm]) => ({ id, t, ic, perm, section: g.section })));
 const visiblePages = () => PAGES.filter((p) => can(p.perm));
@@ -238,12 +351,15 @@ function showApp() {
       <div class="foot">${icon('db', 14)}<span>${esc(state.info.database)} · ${esc(state.info.server)}<br>Version ${esc(state.info.version)} · <a href="#" id="nouv">Nouveautés</a></span></div></aside>
     <div class="content"><header class="top"><div class="crumb" id="crumb"></div><span class="sp"></span>
       <button class="who" id="moi" title="Changer mon mot de passe"><span class="avatar">${esc(initials(state.user.nom))}</span><span><b>${esc(state.user.nom)}</b><small>${esc(ROLE_LABEL[state.user.role] || state.user.role)}</small></span></button>
+      <button id="aidectx" class="s ghost" title="Aide sur cette page" aria-label="Aide sur cette page">${icon('help', 16)}</button>
       <button id="logout" class="s ghost" title="Se déconnecter">${icon('logout', 16)} Déconnexion</button></header>
       <main id="page"></main></div></div>`;
   document.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(b.dataset.page); });
   $('#moi').onclick = openMonMotDePasse;
   $('#nouv').onclick = (ev) => { ev.preventDefault(); openNouveautes(); };
+  $('#aidectx').onclick = () => { const f = (typeof AIDE !== 'undefined' ? AIDE : []).find((x) => x.pages.includes(state.page)); state.aideFiche = f ? f.id : null; go('aide'); };
   $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; state.page = 'accueil'; showLogin(false); });
+  surveillerSousMenu();
   go(state.page);
 }
 function go(page) {
@@ -257,8 +373,50 @@ function go(page) {
   });
   $('#crumb').innerHTML = `${p.section ? `<span class="muted">${esc(p.section)}</span><span class="muted">›</span>` : ''}<b>${esc(p.t)}</b>`;
   $('#page').innerHTML = '<p class="muted">Chargement…</p>';
-  const fn = { accueil: pageAccueil, employes: pageEmployes, rubriques: pageRubriques, paie: pagePaie, conges: pageConges, compta: pageCompta, declarations: pageDeclarations, rapports: pageRapports, params: pageParams }[page];
+  syncSousMenu();
+  const fn = { accueil: pageAccueil, employes: pageEmployes, rubriques: pageRubriques, paie: pagePaie, conges: pageConges, compta: pageCompta, declarations: pageDeclarations, rapports: pageRapports, params: pageParams, finannee: pageFinAnnee, aide: pageAide }[page];
   guard(fn)();
+}
+
+/**
+ * Sous-menu : les onglets d'une page (barre « .tabs » en tête de page) sont affichés dans le menu de gauche,
+ * sous la rubrique ouverte ; la barre horizontale est masquée. Un clic dans le menu actionne l'onglet d'origine.
+ */
+function syncSousMenu() {
+  document.querySelectorAll('aside .subnav').forEach((x) => x.remove());
+  const page = $('#page'); if (!page) return;
+  const bar = [...page.children].find((x) => x.classList && x.classList.contains('tabs'));
+  const actif = document.querySelector('aside button.nav.on');
+  const p = PAGES.find((x) => x.id === state.page);
+  if (!bar || !actif) { if (p && $('#crumb')) $('#crumb').querySelectorAll('.sub').forEach((x) => x.remove()); return; }
+  bar.classList.add('vers-menu');
+  const btns = [...bar.querySelectorAll('button')];
+  const sub = document.createElement('div');
+  sub.className = 'subnav';
+  btns.forEach((b) => {
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = `subitem${b.classList.contains('on') ? ' on' : ''}`;
+    x.textContent = b.textContent.trim();
+    if (b.classList.contains('on')) x.setAttribute('aria-current', 'page');
+    x.onclick = () => b.click();
+    sub.appendChild(x);
+  });
+  actif.after(sub);
+  const on = btns.find((b) => b.classList.contains('on'));
+  const crumb = $('#crumb');
+  if (crumb && p) {
+    crumb.querySelectorAll('.sub').forEach((x) => x.remove());
+    if (on) crumb.insertAdjacentHTML('beforeend', `<span class="muted sub">›</span><span class="sub">${esc(on.textContent.trim())}</span>`);
+  }
+}
+let obsSousMenu = null;
+function surveillerSousMenu() {
+  if (obsSousMenu) obsSousMenu.disconnect();
+  const page = $('#page'); if (!page) return;
+  // les pages remplacent leur contenu (et leur barre d'onglets) à chaque changement d'onglet
+  obsSousMenu = new MutationObserver(() => syncSousMenu());
+  obsSousMenu.observe(page, { childList: true });
 }
 
 // ───────────── Accueil (tableau de bord) ─────────────
@@ -270,7 +428,7 @@ async function pageAccueil() {
   const [empR, travailR, entR, attenteR, approuvesR, paramsR, saveR] = await Promise.all([
     settle(api('emp:list')), settle(api('per:ouverte')), settle(api('ent:get')),
     settle(api('conge:list', { statut: 'DEMANDE' })), settle(api('conge:list', { annee: now.getFullYear(), statut: 'APPROUVE' })),
-    settle(api('params:list')), settle(can('admin') ? api('backup:reminder') : Promise.resolve(null)),
+    settle(api('params:list')), settle(api('backup:reminder')),
   ]);
   const emps = empR.ok ? empR.v : [];
   const travail = travailR.ok ? travailR.v : null;
@@ -310,56 +468,103 @@ async function pageAccueil() {
   }
   const etapes = [['Ouverture', !!per], ['Calcul', rows.length > 0], ['Clôture', !!(per && per.Cloturee)]];
 
-  const kpi = (label, value, sub, unit = '') => `<div class="dk"><div class="kl">${label}</div><div class="kv">${value}${unit && value !== '—' ? ` <small>${unit}</small>` : ''}</div><div class="ks">${sub}</div></div>`;
+  const pastille = (bg, fg, ic, label, value, unit, sub) => `<div class="acc-k"><div class="acc-ic" style="background:${bg};color:${fg}">${icon(ic, 26)}</div><div><div class="l">${label}</div><div class="v">${value}${unit && value !== '—' ? `<small>${unit}</small>` : ''}</div><div class="s">${sub}</div></div></div>`;
   const synth = [
     ['Salaire brut', 'Brut'], ['Cotisations salariales', 'TotalCotisSalariales', true], ['Impôt sur le revenu (IR)', 'ImpotRevenu', true],
     ['TRIMF', 'TRIMF', true], ['Autres retenues', 'AutresRetenues', true],
   ];
-  const ligneConge = (c, detail) => `<tr><td><b>${esc(c.Nom)}</b> ${esc(c.Prenom)}</td><td class="muted">${esc(c.Type)}</td><td class="n muted">${detail}</td></tr>`;
+  // Liste « À traiter » : sauvegarde, paramètres, congés à valider, absents du jour
+  const save = saveR.ok ? saveR.v : null;
+  const aTraiter = [];
+  if (save && save.aFaire && can('admin')) aTraiter.push(['#FDEFD9', '#D9822B', 'db', `<b>Sauvegarde</b> : ${save.derniere ? `la dernière date de ${save.jours} jour(s)` : 'aucune sauvegarde de la base'}`, 'Sauvegarder', 'backup']);
+  if (save && save.auto && save.auto.actif && save.auto.etat && !save.auto.etat.ok && can('admin')) aTraiter.push(['#FDE7E7', '#C0392B', 'db', `<b>Sauvegarde automatique en échec</b> le ${esc(fmtDate(save.auto.etat.date))}`, 'Voir', 'backup']);
+  if (nonVerif) aTraiter.push(['#FDE7E7', '#C0392B', 'alert', `<b>${nonVerif} paramètre(s) légal(aux)</b> non vérifié(s) : bulletins indicatifs`, can('admin') ? 'Contrôler' : '', 'params']);
+  if (attente.length) aTraiter.push(['#E3F4EC', '#087F5B', 'calendar', `<b>${attente.length} congé(s)</b> en attente de validation`, 'Traiter', 'conges']);
+  if (absents.length) aTraiter.push(['#E3EEFB', '#2F6FB5', 'users', `<b>${absents.length} absent(s)</b> aujourd'hui : ${absents.slice(0, 2).map((c) => `${esc(c.Nom)} ${esc(c.Prenom)} (${esc(c.Type).toLowerCase()})`).join(', ')}${absents.length > 2 ? '…' : ''}`, 'Voir', 'conges']);
+  if (per && rows.length && (can('valider') || can('paie'))) {
+    const va = await api('paie:validation', per.Id).catch(() => null);
+    const moiCalc = va && va.calculeePar && Number(va.calculeePar) === Number(state.user.id);
+    if (va && va.obligatoire && va.statut === 'A_VALIDER' && !va.cloturee) {
+      if (can('valider') && !moiCalc) aTraiter.unshift(['#FDEFD9', '#D9822B', 'check', `<b>Paie de ${esc(nomPer.toLowerCase())} à valider</b>${va.calculeeParNom ? ` (calculée par ${esc(va.calculeeParNom)})` : ''}`, 'Valider', 'paie']);
+      else if (va.rejet && can('paie')) aTraiter.unshift(['#FDE7E7', '#C0392B', 'alert', `<b>Paie rejetée</b> par ${esc(va.rejet.par || '—')} : ${esc(va.rejet.motif)}`, 'Corriger', 'paie']);
+    }
+  }
+  const ech = can('read') ? await api('emp:echeances').catch(() => []) : [];
+  for (const x of ech) {
+    if (x.FinEssai && String(x.FinEssai).slice(0, 10) >= today()) aTraiter.push(['#E3EEFB', '#2F6FB5', 'users', `<b>Fin d'essai</b> de ${esc(x.Nom)} ${esc(x.Prenom)} le ${fmtDate(x.FinEssai)} : confirmer ou rompre`, 'Voir', 'employes']);
+    else if (x.EcheanceContrat) aTraiter.push(['#FDEFD9', '#D9822B', 'calendar', `<b>CDD</b> de ${esc(x.Nom)} ${esc(x.Prenom)} à échéance le ${fmtDate(x.EcheanceContrat)} : renouveler ou préparer la sortie`, 'Voir', 'employes']);
+  }
+  const heure = now.getHours();
+  const prenom = String(state.user.nom || '').trim().split(/\s+/)[0] || '';
+  const dateCourte = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(now);
+  const derniere = save && save.derniere && save.derniere.date ? new Date(save.derniere.date) : null;
+  const derniereTxt = derniere && !Number.isNaN(derniere.getTime())
+    ? `${derniere.toLocaleDateString('fr-FR')} à ${derniere.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : null;
 
-  $('#page').innerHTML = `<div class="dash">
-    <div class="dhead"><div><h1>Tableau de bord</h1>
-      <p>${esc(dateLongue.charAt(0).toUpperCase() + dateLongue.slice(1))}${entreprise ? ' · ' + esc(entreprise) : ''}</p></div>
-      <span class="sp"></span>
-      ${can('write') ? `<button data-q="emp-new">${icon('plus', 15)} Nouvel employé</button>` : ''}
-      <button class="p" data-go="paie">${esc(perAction)}</button></div>
-    ${saveR.ok && saveR.v && saveR.v.aFaire ? `<div class="dnote">${icon('db', 15)}<span><b>${saveR.v.derniere ? `Dernière sauvegarde il y a ${saveR.v.jours} jour(s).` : 'Aucune sauvegarde de la base.'}</b> Une panne de l'ordinateur qui héberge SQL Server ferait perdre la paie.</span><a href="#" data-backup>Sauvegarder</a></div>` : ''}
-    ${nonVerif ? `<div class="dnote">${icon('alert', 15)}<span><b>${nonVerif} paramètre(s) légal(aux) non vérifié(s).</b> Les bulletins calculés avec ces valeurs restent indicatifs.</span>${can('admin') ? '<a href="#" data-go="params">Contrôler</a>' : ''}</div>` : ''}
-    <section class="dperiod">
-      <div><div class="kl">Période de paie</div><div class="pt">${esc(nomPer)} ${perStatut}</div><div class="muted">${perTexte}</div></div>
-      <ol class="steps">${etapes.map(([t, ok], i) => `<li class="${ok ? 'done' : ''}"><span>${ok ? '✓' : i + 1}</span>${t}</li>`).join('<li class="sep" aria-hidden="true"></li>')}</ol>
-    </section>
-    <div class="dkpis">
-      ${kpi('Effectif actif', fmt(emps.length), `${cadres} cadre(s), ${emps.length - cadres} non-cadre(s)`)}
-      ${kpi('Masse salariale brute', fcfa('Brut'), rows.length ? esc(nomPer) : 'Paie non calculée', 'FCFA')}
-      ${kpi('Net à payer', fcfa('Net'), rows.length ? `${rows.length} bulletin(s)` : 'Paie non calculée', 'FCFA')}
-      ${kpi('Coût employeur', fcfa('CoutEmployeur'), rows.length ? `Charges patronales : ${fmt(sum('TotalCotisPatronales'))}` : 'Paie non calculée', 'FCFA')}
+  $('#page').innerHTML = `<div class="acc">
+    <div class="acc-head"><div class="acc-title">${icon('chart', 24)}<h1>Tableau de bord</h1></div><span class="sp"></span>
+      <span class="acc-chip" title="${esc(dateLongue)}${entreprise ? ' · ' + esc(entreprise) : ''}">${icon('calendar', 15)} ${esc(dateCourte)}</span>
+      ${can('admin') ? `<button class="acc-btn" data-backup>${icon('db', 15)} Sauvegarder</button>` : ''}
+      ${can('write') ? `<button class="acc-btn p" data-q="emp-new">${icon('plus', 15)} Nouvel employé</button>` : ''}</div>
+    <div class="acc-kpis">
+      ${pastille('#E3F4EC', '#087F5B', 'users', 'Effectif actif', fmt(emps.length), '', `${cadres} cadre(s) · ${emps.length - cadres} non-cadre(s)`)}
+      ${pastille('#FDEFD9', '#D9822B', 'wallet', 'Masse salariale brute', fcfa('Brut'), 'FCFA', rows.length ? `Paie de ${esc(nomPer.toLowerCase())}` : 'Paie non calculée')}
+      ${pastille('#E3EEFB', '#2F6FB5', 'file', 'Net à payer', fcfa('Net'), 'FCFA', rows.length ? `${rows.length} bulletin(s)` : 'Paie non calculée')}
+      ${pastille('#F1E6F8', '#8A3FB5', 'chart', 'Coût employeur', fcfa('CoutEmployeur'), 'FCFA', rows.length ? `Charges patronales : ${fmt(sum('TotalCotisPatronales'))}` : 'Paie non calculée')}
     </div>
-    <div class="dgrid">
-      <section class="dcard"><div class="dch"><h3>Synthèse de la paie — ${esc(nomPer)}</h3><span class="sp"></span><a href="#" data-go="paie">Journal de paie</a></div>
-        ${rows.length ? `<table class="dtab"><tbody>
+    <section class="acc-hero"><div class="txt">
+      <h2>${heure < 18 ? 'Bonjour' : 'Bonsoir'}${prenom ? ', ' + esc(prenom) : ''} !</h2>
+      <p>Bienvenue dans votre espace de gestion de la paie.</p><div class="bar"></div>
+      <div class="per"><div><div class="acc-pt">Paie de <b>${esc(nomPer.toLowerCase())}</b> ${perStatut} · ${perTexte}</div>
+        <div class="acc-steps">${etapes.map(([t, ok], i) => `<span class="${ok ? 'ok' : ''}">${ok ? '✓' : i + 1} ${t}</span>`).join('<i></i>')}</div></div>
+        <button class="acc-btn p" data-go="paie">${esc(perAction)}</button></div>
+    </div>${ACCUEIL_ILLUSTRATION}</section>
+    <div class="acc-grid">
+      <section class="acc-card"><h3>Synthèse de la paie — ${esc(nomPer.toLowerCase())}<a href="#" data-go="paie">Journal de paie →</a></h3>
+        ${rows.length ? `<table><tbody>
           ${synth.map(([l, k, moins]) => `<tr><td>${l}</td><td class="n">${moins ? '− ' : ''}${fmt(sum(k))}</td></tr>`).join('')}
-          <tr class="dtot"><td>Net à payer</td><td class="n">${fmt(sum('Net'))}</td></tr>
+          <tr class="t"><td>Net à payer</td><td class="n">${fmt(sum('Net'))}</td></tr>
           <tr><td>Charges patronales</td><td class="n">${fmt(sum('TotalCotisPatronales'))}</td></tr>
-          <tr class="dtot"><td>Coût total employeur</td><td class="n">${fmt(sum('CoutEmployeur'))}</td></tr>
-        </tbody></table><p class="dfoot">Montants en FCFA · ${rows.length} bulletin(s)</p>`
-          : `<p class="dempty">${jr.ok ? `Aucun bulletin pour ${esc(nomPer)}.` : 'Impossible de charger la paie.'}</p>`}</section>
-      <div class="dstack">
-        <section class="dcard"><div class="dch"><h3>Congés en attente de validation</h3><span class="dcount">${attente.length}</span><span class="sp"></span>${attente.length ? '<a href="#" data-go="conges">Traiter</a>' : ''}</div>
-          ${attente.length ? `<table class="dtab"><tbody>${attente.slice(0, 5).map((c) => ligneConge(c, `${fmtDate(c.DateDebut)} → ${fmtDate(c.DateFin)}`)).join('')}</tbody></table>${attente.length > 5 ? `<p class="dfoot">et ${attente.length - 5} autre(s) demande(s)</p>` : ''}`
-            : `<p class="dempty">${attenteR.ok ? 'Aucune demande en attente.' : 'Impossible de charger les congés.'}</p>`}</section>
-        <section class="dcard"><div class="dch"><h3>Absents aujourd'hui</h3><span class="dcount">${absents.length}</span></div>
-          ${absents.length ? `<table class="dtab"><tbody>${absents.slice(0, 5).map((c) => ligneConge(c, `jusqu'au ${fmtDate(c.DateFin)}`)).join('')}</tbody></table>`
-            : `<p class="dempty">${approuvesR.ok ? 'Aucune absence aujourd’hui.' : 'Impossible de charger les absences.'}</p>`}</section>
-      </div>
-    </div></div>`;
+          <tr class="t"><td>Coût total employeur</td><td class="n">${fmt(sum('CoutEmployeur'))}</td></tr>
+        </tbody></table><p class="acc-note">Montants en FCFA · ${rows.length} bulletin(s)</p>`
+          : `<p class="acc-empty">${jr.ok ? `Aucun bulletin pour ${esc(nomPer.toLowerCase())}.` : 'Impossible de charger la paie.'}</p>`}</section>
+      <section class="acc-card"><h3>À traiter <span class="acc-cnt">${aTraiter.length}</span></h3>
+        ${aTraiter.length ? `<div class="acc-list">${aTraiter.map(([bg, fg, ic, txt, lien, cible]) => `<div class="acc-item"><span class="dot" style="background:${bg};color:${fg}">${icon(ic, 15)}</span><span>${txt}</span>${lien ? (cible === 'backup' ? `<a href="#" data-backup>${lien}</a>` : `<a href="#" data-go="${cible}">${lien}</a>`) : ''}</div>`).join('')}</div>`
+          : '<p class="acc-empty">Rien à traiter pour le moment.</p>'}</section>
+    </div>
+    <div class="acc-foot"><span class="i">i</span>${derniereTxt ? `Dernière sauvegarde : ${esc(derniereTxt)}` : (can('admin') ? 'Aucune sauvegarde enregistrée' : esc(entreprise || ''))}<em>PaieGestion, la paie en toute sérénité.</em></div>
+  </div>`;
 
   document.querySelectorAll('#page [data-go]').forEach((a) => { a.onclick = (ev) => { ev.preventDefault(); if (a.dataset.go === 'paie') { state.annee = refA; state.mois = refM; } go(a.dataset.go); }; });
   const q = { 'emp-new': () => { go('employes'); guard(openEmploye)(null); } };
-  const lienSave = $('#page [data-backup]');
-  if (lienSave) lienSave.onclick = (ev) => { ev.preventDefault(); state.paramTab = 'backup'; go('params'); };
-  document.querySelectorAll('#page [data-q]').forEach((b) => { b.onclick = () => q[b.dataset.q](); });
+  document.querySelectorAll('#page [data-backup]').forEach((x) => { x.onclick = (ev) => { ev.preventDefault(); state.paramTab = 'backup'; go('params'); }; });
+  document.querySelectorAll('#page [data-q]').forEach((x) => { x.onclick = () => q[x.dataset.q](); });
 }
+
+/** Illustration de la page d'accueil (dessin vectoriel : immeuble de bureaux, arbres, bulletin de paie). */
+const ACCUEIL_ILLUSTRATION = (() => {
+  const g = [];
+  for (let r = 0; r < 6; r += 1) for (let c = 0; c < 4; c += 1) g.push(`<rect x="${445 + c * 38}" y="${138 + r * 40}" width="26" height="26" rx="2" fill="#B9DDCD"/>`);
+  for (let r = 0; r < 9; r += 1) g.push(`<line x1="590" x2="730" y1="${70 + (r + 1) * 33}" y2="${70 + (r + 1) * 33}" stroke="#E9F6F0" stroke-width="2.5"/>`);
+  for (let c = 0; c < 3; c += 1) g.push(`<line x1="${625 + c * 35}" x2="${625 + c * 35}" y1="70" y2="400" stroke="#E9F6F0" stroke-width="2.5"/>`);
+  for (let r = 0; r < 8; r += 1) g.push(`<rect x="748" y="${82 + r * 38}" width="44" height="24" rx="2" fill="#9ACDB8"/>`);
+  const arbres = [[470, 330, 60], [520, 345, 48], [835, 330, 62], [880, 350, 50], [700, 365, 40]].map(([x, y, r]) => `<g><rect x="${x - 4}" y="${y}" width="8" height="${420 - y}" fill="#6B4E2E"/><circle cx="${x}" cy="${y - r * 0.4}" r="${r}" fill="#2E8B57"/><circle cx="${x - r * 0.45}" cy="${y - r * 0.1}" r="${r * 0.7}" fill="#3DA56A"/><circle cx="${x + r * 0.4}" cy="${y - r * 0.65}" r="${r * 0.6}" fill="#5CBF7E"/></g>`).join('');
+  const lignes = [110, 95, 120, 85, 100].map((w, i) => `<rect x="18" y="${72 + i * 24}" width="${w}" height="8" rx="4" fill="#E1EAE6"/><rect x="160" y="${72 + i * 24}" width="32" height="8" rx="4" fill="#C9D8D2"/>`).join('');
+  return `<svg class="art" viewBox="0 0 900 400" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+    <defs><linearGradient id="acc-sky" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#E9F5F0"/><stop offset="1" stop-color="#CFEADF"/></linearGradient>
+      <linearGradient id="acc-glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5FB89A"/><stop offset="1" stop-color="#0B6B4D"/></linearGradient>
+      <linearGradient id="acc-fade" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset=".28" stop-color="#fff" stop-opacity="0"/></linearGradient>
+      <filter id="acc-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0B3D2C" flood-opacity=".18"/></filter></defs>
+    <rect width="900" height="400" fill="url(#acc-sky)"/><circle cx="760" cy="80" r="46" fill="#F7D774" opacity=".55"/>
+    <rect x="430" y="120" width="170" height="280" fill="#DDEFE7"/>
+    <rect x="560" y="40" width="250" height="360" fill="#F6FBF9"/><rect x="560" y="40" width="250" height="14" fill="#E3F0EA"/>
+    <rect x="590" y="70" width="140" height="330" fill="url(#acc-glass)"/>${g.join('')}${arbres}
+    <g filter="url(#acc-sh)" transform="translate(300 92) rotate(-6)"><rect width="210" height="250" rx="14" fill="#fff"/>
+      <rect x="18" y="20" width="90" height="12" rx="6" fill="#087F5B"/><rect x="18" y="40" width="130" height="8" rx="4" fill="#C9D8D2"/>${lignes}
+      <rect x="18" y="200" width="174" height="32" rx="8" fill="#E6F4EE"/><rect x="30" y="212" width="60" height="8" rx="4" fill="#087F5B"/><rect x="132" y="210" width="48" height="12" rx="6" fill="#07543F"/></g>
+    <g filter="url(#acc-sh)" transform="translate(470 262)"><circle r="30" fill="#F2C46D"/><circle r="22" fill="#F7D774"/><circle r="10" fill="none" stroke="#C9952B" stroke-width="3"/></g>
+    <rect width="900" height="400" fill="url(#acc-fade)"/></svg>`;
+})();
 
 // ───────────── Employés ─────────────
 async function pageEmployes() {
@@ -367,14 +572,18 @@ async function pageEmployes() {
   $('#page').innerHTML = `<div class="bar"><h2>Employés <span class="muted">(${rows.length})</span></h2>
     <input id="q" type="search" placeholder="Rechercher un nom, un matricule…"><span class="sp"></span>
     <button id="netbrut">Du net au brut</button>${can('write') ? '<button id="imp">Importer</button><button class="p" id="add">+ Nouvel employé</button>' : ''}</div>
-    <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Poste</th><th>Catégorie</th><th>Statut</th><th class="n">Parts</th><th>Embauche</th><th class="n">Salaire de base</th></tr></thead><tbody id="tb"></tbody></table></div>`;
+    <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Poste</th><th>Catégorie</th><th>Statut</th><th class="n">Parts</th><th>Embauche</th><th class="n">Salaire de base</th>${can('paie') ? '<th></th>' : ''}</tr></thead><tbody id="tb"></tbody></table></div>`;
   const draw = () => {
     const q = $('#q').value.toLowerCase();
     const list = rows.filter((r) => `${r.Matricule} ${r.Nom} ${r.Prenom} ${r.Poste || ''}`.toLowerCase().includes(q));
     $('#tb').innerHTML = list.map((r) => `<tr class="click" data-id="${r.Id}"><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td>
       <td>${esc(r.Poste || '')}</td><td>${esc(r.Categorie || '')}${r.Echelon ? ' / ' + esc(r.Echelon) : ''}</td><td>${r.EstCadre ? 'Cadre' : 'Non-cadre'}</td><td class="n">${esc(String(r.NombreParts).replace('.', ','))}</td>
-      <td>${fmtDate(r.DateEmbauche)}</td><td class="n">${fmt(r.SalaireBase)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">Aucun employé. Cliquez sur « Nouvel employé » pour commencer.</td></tr>';
+      <td>${fmtDate(r.DateEmbauche)}</td><td class="n">${fmt(r.SalaireBase)}</td>${can('paie') ? `<td class="n acts"><button class="s" data-emod="${r.Id}">Modifier</button><button class="s" data-eay="${r.Id}">Ayants droit…</button><button class="s" data-edep="${r.Id}">Départ / solde de tout compte…</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="10" class="empty">Aucun employé. Cliquez sur « Nouvel employé » pour commencer.</td></tr>';
     document.querySelectorAll('#tb tr[data-id]').forEach((tr) => { tr.onclick = () => guard(openEmploye)(Number(tr.dataset.id)); });
+    document.querySelectorAll('#tb [data-emod]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openEmploye)(Number(b.dataset.emod)); }; });
+    document.querySelectorAll('#tb [data-edep]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openDepart)(rows.find((x) => Number(x.Id) === Number(b.dataset.edep))); }; });
+    document.querySelectorAll('#tb [data-eay]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openAyantsDroit)(rows.find((x) => Number(x.Id) === Number(b.dataset.eay))); }; });
+    regrouperActions('#tb td.acts');
   };
   $('#q').oninput = draw; draw();
   if ($('#add')) $('#add').onclick = () => guard(openEmploye)(null);
@@ -386,8 +595,18 @@ async function openEmploye(id) {
   const [rubs, emp, cats] = await Promise.all([api('rub:list'), id ? api('emp:get', id) : null, api('cat:list')]);
   const e = emp || { Matricule: '', Nom: '', Prenom: '', Sexe: '', SituationFamiliale: 'C', NombreEnfants: 0, NombreParts: 1, EstCadre: false, ModePaiement: 'VIREMENT', TypeContrat: 'CDI', SalaireBase: '', DateEmbauche: today(), primes: [] };
   const ro = !can('write');
+  // Prime d'ancienneté calculée par la convention : pas de saisie, un aperçu du calcul à la place
+  const pa = e.primeAnciennete || null;
+  const ancAuto = !!pa || (!rubs.some((r) => r.Code === 'PRIME_ANC') && !(e.primes || []).some((p) => p.Code === 'PRIME_ANC'));
+  const blocAnc = !ancAuto ? '' : `<div class="banner" style="background:#DDF5EA;color:#07543F;margin:0 0 8px">
+    <b>Prime d'ancienneté : calculée automatiquement</b>${pa ? ` (${esc(pa.convention)})` : ''}, aucun montant à saisir.<br>
+    ${!pa ? "Elle sera calculée à chaque paie selon la catégorie du contrat et la date d'ancienneté (ou d'embauche)."
+      : pa.taux <= 0 ? `${pa.annees} an(s) d'ancienneté au ${fmtDate(today())} : pas encore de prime (elle commence après 2 ans).`
+      : !(pa.base > 0) && !pa.baseSalaire ? `<span style="color:#9A3412">${pa.annees} ans d'ancienneté (${String(pa.taux).replace('.', ',')} %), mais ${pa.categorie ? `la catégorie « ${esc(pa.categorie)} » n'est pas dans la grille` : "aucune catégorie n'est indiquée"} : la prime ne sera pas calculée. Choisissez une catégorie de la grille ci-dessus.</span>`
+      : `${pa.annees} ans d'ancienneté au ${fmtDate(today())} → ${String(pa.taux).replace('.', ',')} % × ${fmt(pa.base)} (${pa.baseSalaire ? 'salaire de base' : `salaire de la grille, catégorie ${esc(pa.categorie)}`}) = <b>${fmt(pa.montant)} FCFA par mois</b>.`}
+  </div>`;
   let primes = (e.primes || []).map((p) => ({
-    Id: p.Id || null, RubriqueId: p.RubriqueId, Libelle: p.Libelle, Type: p.Type || 'GAIN', ModeCalcul: p.ModeCalcul || 'FIXE',
+    Id: p.Id || null, RubriqueId: p.RubriqueId, Code: p.Code || '', Libelle: p.Libelle, Type: p.Type || 'GAIN', ModeCalcul: p.ModeCalcul || 'FIXE',
     Montant: p.Montant != null ? Number(p.Montant) : null, Taux: p.Taux != null ? Number(p.Taux) : null,
     DateDebut: p.DateDebut || e.DateEmbauche || today(), DateFin: p.DateFin || '',
   }));
@@ -396,19 +615,26 @@ async function openEmploye(id) {
       ${inp('Matricule *', 'Matricule', e.Matricule, 'text', 'required maxlength="20"')}
       ${inp('Nom *', 'Nom', e.Nom, 'text', 'required')}${inp('Prénom *', 'Prenom', e.Prenom, 'text', 'required')}
       ${sel('Sexe', 'Sexe', [['', '—'], ['M', 'Masculin'], ['F', 'Féminin']], e.Sexe || '')}
-      ${inp('Date de naissance', 'DateNaissance', e.DateNaissance || '', 'date')}${inp('N° CNI', 'NumeroCNI', e.NumeroCNI || '')}
+      ${inp('Date de naissance', 'DateNaissance', e.DateNaissance || '', 'date')}${inp('Nationalité', 'Nationalite', e.Nationalite == null ? 'Sénégalaise' : e.Nationalite, 'text', 'maxlength="50" list="dl_nat"')}
+      <datalist id="dl_nat"><option value="Sénégalaise"><option value="Malienne"><option value="Guinéenne"><option value="Gambienne"><option value="Mauritanienne"><option value="Ivoirienne"><option value="Française"></datalist>
+      ${sel("Type de pièce d'identité", 'TypePiece', [['', '—'], ["CARTE NATIONALE D'IDENTITE", "Carte nationale d'identité"], ['PASSEPORT', 'Passeport'], ['CARTE CONSULAIRE', 'Carte consulaire'], ['CARTE DE SEJOUR', 'Carte de séjour'], ['AUTRE', 'Autre']], e.TypePiece || (id ? '' : "CARTE NATIONALE D'IDENTITE"))}
+      ${inp('N° de la pièce', 'NumeroCNI', e.NumeroCNI || '', 'text', 'maxlength="30"')}
       ${inp('Téléphone', 'Telephone', e.Telephone || '')}${inp('Adresse', 'Adresse', e.Adresse || '', 'text', '', 'span2')}
       ${sel('Situation familiale', 'SituationFamiliale', [['C', 'Célibataire'], ['M', 'Marié(e)'], ['D', 'Divorcé(e)'], ['V', 'Veuf/Veuve']], e.SituationFamiliale)}
       ${inp("Nombre d'enfants", 'NombreEnfants', e.NombreEnfants, 'number', 'min="0" max="20"')}
+      ${inp("Nombre d'épouses (état 1024)", 'NombreEpouses', e.NombreEpouses == null ? '' : e.NombreEpouses, 'number', 'min="0" max="4"')}
       ${inp('Nombre de parts (IR) — calculé, modifiable', 'NombreParts', e.NombreParts, 'number', 'min="1" max="5" step="0.5"')}
       ${chk('Conjoint(e) qui travaille', 'ConjointTravaille', e.ConjointTravaille)}
       ${chk('Cadre (IPRES complémentaire)', 'EstCadre', e.EstCadre)}${inp('N° IPRES', 'NumeroIPRES', e.NumeroIPRES || '')}${inp('N° CSS', 'NumeroCSS', e.NumeroCSS || '')}
       ${inp('Service / Département', 'Departement', e.Departement || '')}${inp('Poste', 'Poste', e.Poste || '')}
       ${inp("Date d'embauche *", 'DateEmbauche', e.DateEmbauche || '', 'date', 'required')}
+      ${inp("Date d'ancienneté (si reprise d'une ancienneté antérieure)", 'DateAnciennete', e.DateAnciennete || '', 'date')}
       ${inp('Date de sortie', 'DateSortie', e.DateSortie || '', 'date')}
       ${sel('Catégorie professionnelle', 'Categorie', [['', '—']].concat(cats.categories.filter((c) => c.Actif || c.Code === e.Categorie).map((c) => [c.Code, `${c.Code} — ${c.Libelle}`])), e.Categorie || '')}
       ${sel('Classe professionnelle', 'Echelon', [['', '—']].concat(cats.classes.filter((c) => c.Actif || c.Code === e.Echelon).map((c) => [c.Code, `${c.Code} — ${c.Libelle}`])), e.Echelon || '')}
       ${sel('Type de contrat', 'TypeContrat', [['CDI', 'CDI'], ['CDD', 'CDD'], ['STAGE', 'Stage'], ['JOURNALIER', 'Journalier'], ['CONSULTANT', 'Consultant']], e.TypeContrat)}
+      ${inp('Terme du CDD (échéance)', 'EcheanceContrat', e.EcheanceContrat ? String(e.EcheanceContrat).slice(0, 10) : '', 'date')}
+      ${inp("Fin de la période d'essai", 'FinEssai', e.FinEssai ? String(e.FinEssai).slice(0, 10) : '', 'date')}
       ${inp('Salaire de base (FCFA) *', 'SalaireBase', e.SalaireBase, 'number', 'required min="1" step="1"')}
       ${sel('Mode de paiement', 'ModePaiement', [['VIREMENT', 'Virement'], ['ESPECES', 'Espèces'], ['CHEQUE', 'Chèque'], ['MOBILE', 'Mobile money']], e.ModePaiement)}
       ${inp('Banque', 'Banque', e.Banque || '')}${inp('N° de compte', 'NumeroCompte', e.NumeroCompte || '')}
@@ -425,7 +651,7 @@ async function openEmploye(id) {
       </tbody></table>${e.contrats.length > 1 ? '<p style="margin:6px 0 0"><button type="button" class="s" id="rappel">Calculer le rappel de salaire du dernier avenant</button></p>' : ''}` : ''}
     <h4>Rubriques affectées (catalogue)</h4>
     <p class="muted" style="margin:0 0 8px;font-size:12px">Sélectionnez les rubriques du catalogue actives pour cet employé. L'historique et la gestion complète se trouvent dans « Rubriques de paie » (les prêts échelonnés s'y saisissent : montant + durée).</p>
-    <div id="primes"></div>
+    ${blocAnc}<div id="primes"></div>
     ${ro ? '' : `<div class="inline" style="margin-top:8px">
       ${sel('Rubrique du catalogue', 'pr_rub', rubs.filter((r) => !r.Echelonne).map((r) => [r.Id, `${r.Libelle} (${r.ModeCalcul === 'POURCENTAGE' ? '% base' : r.Type === 'RETENUE' ? 'retenue' : 'fixe'})`]), '')}
       ${inp('Montant (FCFA)', 'pr_mt', '', 'number', 'min="0.01" step="any"')}
@@ -437,7 +663,7 @@ async function openEmploye(id) {
   const drawPrimes = (root) => {
     $('#primes', root).innerHTML = primes.length
       ? `<table class="mini"><thead><tr><th>Rubrique</th><th class="n">Valeur</th><th>Période</th><th></th></tr></thead><tbody>${primes.map((p, i) => `<tr>
-          <td>${esc(p.Libelle)} ${p.Type === 'RETENUE' ? '<span class="badge warn">Retenue</span>' : ''}</td>
+          <td>${esc(p.Libelle)} ${p.Type === 'RETENUE' ? '<span class="badge warn">Retenue</span>' : ''}${ancAuto && p.Code === 'PRIME_ANC' ? ' <span class="badge warn">Ignorée : calcul automatique, à retirer</span>' : ''}</td>
           <td class="n">${p.ModeCalcul === 'POURCENTAGE' ? esc(String(p.Taux).replace('.', ',')) + ' %' : fmt(p.Montant) + ' FCFA'}</td>
           <td class="muted">${fmtDate(p.DateDebut)}${p.DateFin ? ' → ' + fmtDate(p.DateFin) : ' → en cours'}</td>
           <td class="n">${ro ? '' : `<button type="button" class="s d" data-rm="${i}">Retirer</button>`}</td></tr>`).join('')}</tbody></table>`
@@ -495,6 +721,8 @@ async function openEmploye(id) {
       if (!rubSel || !mtLbl) return;
       const r = rubs.find((x) => String(x.Id) === rubSel.value);
       mtLbl.textContent = r && r.ModeCalcul === 'POURCENTAGE' ? 'Taux (% du salaire de base)' : 'Montant (FCFA)';
+      const mt = $('[name=pr_mt]', root);
+      if (mt && r && r.ModeCalcul === 'POURCENTAGE' && Number(r.TauxDefaut) > 0) mt.value = Number(r.TauxDefaut);   // taux de la rubrique, modifiable
     };
     if (rubSel) { rubSel.addEventListener('change', syncRubLabel); syncRubLabel(); }
     if ($('#pr_add', root)) $('#pr_add', root).onclick = () => {
@@ -517,6 +745,52 @@ async function openEmploye(id) {
 
 // ───────────── Nouveautés ─────────────
 const NOUVEAUTES = [
+  ['1.8.0', 'Décembre 2026', [
+    "Comptabilité : écritures regroupées par compte (débit et crédit compensés), pour le mois ou en cumul depuis janvier ; l'export CSV suit le choix.",
+    "Déclarations > État 1024 au format DGID : effectifs et salaires par nationalité, versements mensuels (dates et quittances saisies, ajustement), une ligne par salarié.",
+    "Fiche employé : nationalité, type de pièce d'identité, nombre d'épouses.",
+    "Rubriques en pourcentage : taux défini sur la rubrique, proposé à chaque affectation.",
+    "Connexion par mot de passe seul (double authentification retirée) ; menu avec des titres de groupe plus visibles.",
+  ]],
+  ['1.7.0', 'Décembre 2026', [
+    "Mode réseau HTTPS : « node server.js --reseau » sert PaieGestion à plusieurs postes, chacun avec sa session (certificat de l'organisation ou auto-signé).",
+    "Rapports > « Comparaison M-1 » : agents dont le net varie (5 % par défaut), nouveaux, sans bulletin, rubriques qui changent ; rappel avant la clôture.",
+    "Rapports > « Par rubrique » : totaux des gains, retenues et parts patronales par rubrique, avec le compte comptable.",
+    "Bulletin : cumuls de l'année (brut, imposable, cotisations, IR, TRIMF, net), reprise des cumuls comprise.",
+    "Prêts : échéancier (retenues passées et à venir, reste dû), remboursement anticipé (durée raccourcie ou mensualité réduite), solde du prêt ; un mois sans retenue est rattrapé.",
+  ]],
+  ['1.6.0', 'Décembre 2026', [
+    "Paie mensuelle > « Exclus du mois… » (ou « Exclure » sur la ligne d'un agent) : un employé exclu ne perçoit pas de salaire ce mois-là, aucun bulletin n'est calculé ; motif obligatoire, réintégration possible.",
+    "Import du tableau des montants : plus d'erreur « affectation active existe déjà » ; chaque changement enregistré d'un seul tenant.",
+  ]],
+  ['1.5.0', 'Décembre 2026', [
+    "Rubriques de paie > « Montants par agent » : tableau agents × rubriques, modifiable directement (case vidée = rubrique retirée), avec date d'effet ; les mois antérieurs gardent les anciens montants.",
+    "« Exporter vers Excel » : le tableau pré-rempli avec les montants actuels ; modifiez-le dans Excel puis « Importer » : seuls les montants qui changent sont appliqués.",
+    "Mode navigateur : plus d'arrêt du serveur quand la fenêtre est en arrière-plan (« Failed to fetch »).",
+  ]],
+  ['1.4.0', 'Décembre 2026', [
+    "Import des rubriques affectées sur une période, pour plusieurs agents (Rubriques de paie > Affectations > Importer) : montant mensuel, taux ou prêt, date de début et de fin.",
+    "Maquettes d'import (employés, variables du mois, rubriques affectées) : bouton « Télécharger la maquette » et liste des colonnes dans chaque fenêtre d'import.",
+    "Import des employés : colonne « Date d'ancienneté ». Variables du mois : colonne « Période (MM/AAAA) » facultative, contrôlée.",
+  ]],
+  ['1.3.0', 'Décembre 2026', [
+    "13ème mois (Paramètres > 13ème mois) : versé avec la paie du mois choisi (décembre par défaut), ajouté au brut imposable et aux cotisations.",
+    "Montant : somme des rubriques cochées affectées à l'agent (salaire de base, prime d'ancienneté, indemnités…) ou forfait identique pour tous ; option au prorata de présence dans l'année.",
+    "Forfait individuel : affecter la rubrique « 13ème mois » à l'agent ; elle n'est jamais payée hors du mois de versement.",
+  ]],
+  ['1.2.1', 'Décembre 2026', [
+    "Prime d'ancienneté : base de calcul choisie une fois pour toutes les périodes (salaire de base de l'employé ou salaire de la grille). Réglée sur le salaire de base pour la convention SFD.",
+    "Paie : « Calculer pour… » et « Recalculer » sur chaque ligne, pour ne recalculer que les employés choisis.",
+    "Convention : date d'effet préremplie au début de la période ouverte ; suppression d'une grille ou d'une version de règle saisie par erreur.",
+  ]],
+  ['1.2.0', 'Décembre 2026', [
+    "Conventions collectives : choix de la convention du secteur d'activité (Paramètres > Convention collective). Livrées : CCNI 2019 et convention des Systèmes Financiers Décentralisés (microfinance).",
+    "Grille des salaires par catégorie, datée : la grille SFD 2010 et le barème de janvier 2020 sont chargés ; une nouvelle grille s'ajoute sans modifier les mois passés.",
+    "Prime d'ancienneté calculée automatiquement sur chaque bulletin : salaire de la grille de la catégorie × taux de la convention (SFD depuis 2023 : 2 % à 2 ans, 7 % à 7 ans, 13 % à 10 ans, 24 % à 15 ans…).",
+    "Fiche employé : date d'ancienneté, pour reprendre une ancienneté acquise avant l'embauche.",
+    "Règles de la convention (congés, licenciement, retraite, préavis, décès) enregistrées et datées, à faire vérifier ; elles serviront au prochain lot (allocation de congé, solde de tout compte).",
+    'Diagnostic : convention choisie, employés sans catégorie de la grille, prime saisie à la main alors que le calcul est automatique.',
+  ]],
   ['1.1.0', 'Décembre 2026', [
     'Historique des contrats : un changement de salaire, de type de contrat, de catégorie ou de classe devient un avenant daté ; chaque mois est payé avec le contrat alors en vigueur.',
     'Rappel de salaire : après une augmentation rétroactive, calcul mois par mois et ajout aux variables du mois.',
@@ -594,7 +868,9 @@ async function openAcomptes() {
 // ───────────── Importation Excel / CSV ─────────────
 const IMPORT_TYPES = {
   employes: { titre: 'Importer des employés', aide: "Une ligne par employé. Colonnes obligatoires : Matricule, Nom, Prénom, Date d'embauche, Salaire de base. Les matricules déjà présents dans PaieGestion sont refusés." },
-  variables: { titre: 'Importer les variables du mois', aide: 'Une ligne par élément : Matricule + Rubrique (code ou libellé du catalogue) avec Heures (heures supplémentaires) ou Montant. Pour des jours travaillés, laissez la rubrique vide et remplissez « Jours travaillés ».' },
+  variables: { titre: 'Importer les variables du mois', aide: "Éléments du mois en cours (période ouverte), pour plusieurs agents : une ligne par élément, Matricule + Rubrique (code ou libellé du catalogue) avec Heures (heures supplémentaires) ou Montant. Pour des jours travaillés, laissez la rubrique vide et remplissez « Jours travaillés ». La colonne « Période » (MM/AAAA) est facultative : si elle est remplie, elle doit être celle de la période ouverte." },
+  tableau: { titre: 'Importer les montants des rubriques par agent', aide: "Tableau : une ligne par agent, une colonne par rubrique. Le plus simple : « Exporter vers Excel » (tableau pré-rempli avec les montants actuels), modifiez les montants, puis importez ce fichier. Case vide = inchangé ; 0 = retirer la rubrique. Les modifications prennent effet au 1er jour de la période ouverte ; seuls les agents dont un montant change sont listés." },
+  affectations: { titre: 'Importer des rubriques affectées sur une période', aide: "Rubriques versées ou retenues chaque mois entre deux dates (indemnités, primes fixes, cotisations, prêts…), pour plusieurs agents : une ligne par agent et par rubrique. Montant mensuel (ou Taux % pour une rubrique en pourcentage ; Montant du prêt + Durée pour un prêt). Date de fin vide = sans limite." },
 };
 function lireFichier(f) {
   return new Promise((resolve, reject) => {
@@ -609,7 +885,9 @@ function openImport(type, apres) {
   let fichier = null; let analyse = null;
   openModal({ title: t.titre, wide: true, body: `
     <p style="margin-top:0">${esc(t.aide)}</p>
-    <p class="muted">Fichier Excel (.xlsx, première feuille) ou CSV. La première ligne contient les en-têtes. <a href="#" id="im_mod">Télécharger le modèle</a></p>
+    <div class="banner" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span style="flex:1;min-width:260px"><b>1. Téléchargez la maquette</b>, remplissez-la dans Excel (une ligne par élément, sans modifier la première ligne), puis enregistrez-la en CSV ou en Excel (.xlsx).</span><button type="button" id="im_mod">Télécharger la maquette</button></div>
+    <details style="margin:8px 0"><summary class="muted" style="cursor:pointer">Colonnes de la maquette</summary><div id="im_cols" class="muted" style="margin-top:6px">…</div></details>
+    <p style="margin:10px 0 6px"><b>2. Choisissez le fichier rempli</b> puis analysez-le : rien n'est enregistré avant de cliquer sur « Importer ».</p>
     <div class="inline"><input type="file" id="im_f" accept=".xlsx,.csv,.txt"><button type="button" class="p" id="im_an">Analyser le fichier</button></div>
     <div id="im_res"></div>`,
   buttons: [cancelBtn, { label: 'Importer', cls: 'p', onClick: async () => {
@@ -623,14 +901,15 @@ function openImport(type, apres) {
   onOpen: (root) => {
     const btnImp = [...root.closest('.dlg').querySelectorAll('.df button')].pop();
     btnImp.disabled = true;
-    $('#im_mod', root).onclick = guard(async (ev) => { ev.preventDefault(); const r = await api('import:modele', type); if (r.saved) toast('Modèle enregistré.'); });
+    $('#im_mod', root).onclick = guard(async (ev) => { ev.preventDefault(); const r = await api('import:modele', type); if (r.saved) toast('Maquette enregistrée.'); });
+    api('import:colonnes', type).then((cols) => { $('#im_cols', root).innerHTML = cols.map((c) => `${esc(c.entete)}${c.obligatoire ? ' <b>(obligatoire)</b>' : ''}`).join(' · '); }).catch(() => {});
     $('#im_an', root).onclick = guard(async () => {
       const f = $('#im_f', root).files[0];
       if (!f) return toast('Choisissez un fichier.', 'warn');
       fichier = { name: f.name, b64: await lireFichier(f) };
       analyse = await api('import:analyser', type, fichier.name, fichier.b64);
       const err = analyse.lignes.filter((l) => l.erreurs.length);
-      $('#im_res', root).innerHTML = `<div class="banner ${err.length ? '' : 'okb'}"><b>${analyse.valides} ligne(s) prête(s) à importer</b> sur ${analyse.total}${err.length ? ` · ${err.length} ligne(s) avec erreur, qui ne seront pas importées` : ''}${analyse.periode ? ` · période ${MOIS[analyse.periode.Mois - 1]} ${analyse.periode.Annee}` : ''}.</div>
+      $('#im_res', root).innerHTML = `<div class="banner ${err.length ? '' : 'okb'}"><b>${analyse.valides} ligne(s) prête(s) à importer</b> sur ${analyse.total}${err.length ? ` · ${err.length} ligne(s) avec erreur, qui ne seront pas importées` : ''}${analyse.dateEffet ? ` · effet au ${fmtDate(analyse.dateEffet)}` : analyse.periode ? ` · période ${MOIS[analyse.periode.Mois - 1]} ${analyse.periode.Annee}` : ''}${analyse.type === 'tableau' && !analyse.total ? ' · aucun montant ne change par rapport à PaieGestion' : ''}.${analyse.type !== type ? '<br>Fichier reconnu comme un tableau « montants par agent » (une colonne par rubrique) : il sera importé comme tel.' : ''}</div>
         <div class="tw" style="max-height:320px;overflow:auto"><table class="mini"><thead><tr><th>Ligne</th><th>Contenu</th><th>Résultat</th></tr></thead><tbody>
         ${analyse.lignes.slice(0, 500).map((l) => `<tr><td>${l.ligne}</td><td>${esc(l.libelle)}</td><td>${l.erreurs.length ? `<span class="badge err">Refusée</span> ${esc(l.erreurs.join(' ; '))}` : '<span class="badge ok">Prête</span>'}</td></tr>`).join('')}
         </tbody></table></div>`;
@@ -669,31 +948,118 @@ function openNetBrut() {
   } });
 }
 
+/** Allocation de congé d'un congé annuel : calcul et report du complément dans la paie. */
+async function openAllocation(c) {
+  const a = await api('conge:allocation', { employeId: c.EmployeId, jours: Number(c.NombreJours), date: String(c.DateDebut).slice(0, 10) });
+  openModal({
+    title: `Allocation de congé — ${c.Nom} ${c.Prenom}`,
+    body: `<p class="muted" style="margin-top:0">${esc(String(c.NombreJours).replace('.', ','))} jour(s) de congé à partir du ${fmtDate(c.DateDebut)}.</p>
+      <table class="mini"><tbody>
+        <tr><td>Salaire moyen des ${a.salaireMoyen.mois} derniers mois</td><td class="n">${fmt(a.salaireMoyen.moyenne)}</td></tr>
+        <tr><td>Allocation de congé (${a.jours} / ${a.joursAnnuels} d'un mois moyen)</td><td class="n"><b>${fmt(a.allocation)}</b></td></tr>
+        <tr><td>Salaire habituel maintenu pendant le congé (${fmt(a.salaireHabituel)} par mois)</td><td class="n">− ${fmt(a.salaireMaintenu)}</td></tr>
+        <tr class="tot"><td>Complément à verser</td><td class="n">${fmt(a.complement)}</td></tr></tbody></table>
+      <p class="muted">${a.complement ? 'Le complément s\'ajoute au salaire du mois (rubrique « Complément d\'allocation de congé »). Recalculez ensuite cet employé.' : 'Aucun complément : le salaire habituel maintenu couvre l\'allocation.'}</p>`,
+    buttons: [{ label: 'Fermer', onClick: () => true }].concat(a.complement && can('paie') ? [{ label: 'Ajouter à la paie du mois', cls: 'p', onClick: async () => {
+      await api('conge:allocationReporter', { employeId: c.EmployeId, jours: Number(c.NombreJours), date: String(c.DateDebut).slice(0, 10) });
+      toast('Complément ajouté aux variables du mois. Recalculez cet employé.'); return true;
+    } }] : []),
+  });
+}
+
+/** Ayants droit d'un salarié (conjoint, enfants). */
+async function openAyantsDroit(emp, data) {
+  const d = data || await api('ayant:list', emp.Id);
+  const LIEN = { CONJOINT: 'Conjoint(e)', ENFANT: 'Enfant', AUTRE: 'Autre' };
+  const age = (dn) => { if (!dn) return ''; const n = new Date(dn); const t = new Date(); let a = t.getFullYear() - n.getFullYear(); if (t < new Date(t.getFullYear(), n.getMonth(), n.getDate())) a -= 1; return `${a} an(s)`; };
+  openModal({
+    title: `Ayants droit — ${emp.Nom} ${emp.Prenom}`, wide: true,
+    body: `${d.ecart ? `<div class="banner" style="margin:0 0 8px">${esc(d.ecart)}</div>` : ''}
+      <table class="mini"><thead><tr><th>Lien</th><th>Nom et prénom</th><th>Naissance</th><th>Âge</th><th>À charge</th><th></th></tr></thead><tbody>
+      ${d.ayants.map((a) => `<tr><td>${esc(LIEN[a.Lien] || a.Lien)}</td><td><b>${esc(a.Nom)}</b> ${esc(a.Prenom)}</td><td>${a.DateNaissance ? fmtDate(a.DateNaissance) : '—'}</td><td>${esc(age(a.DateNaissance))}</td><td>${a.ACharge ? 'Oui' : 'Non'}</td>
+        <td class="n">${can('write') ? `<button class="s d" data-ayd="${a.Id}">Retirer</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucun ayant droit enregistré.</td></tr>'}
+      </tbody></table>
+      ${can('write') ? `<h4>Ajouter</h4><form id="ayf" class="grid two" novalidate>
+        ${sel('Lien', 'Lien', [['ENFANT', 'Enfant'], ['CONJOINT', 'Conjoint(e)'], ['AUTRE', 'Autre']], 'ENFANT')}${sel('Sexe', 'Sexe', [['', '—'], ['F', 'Féminin'], ['M', 'Masculin']], '')}
+        ${inp('Nom', 'Nom', emp.Nom || '')}${inp('Prénom', 'Prenom', '')}${inp('Date de naissance', 'DateNaissance', '', 'date')}
+        <label class="f chk"><input type="checkbox" name="ACharge" checked> <span>À charge</span></label></form>` : ''}`,
+    buttons: [{ label: 'Fermer', onClick: () => true }].concat(can('write') ? [{ label: 'Ajouter', cls: 'p', onClick: async () => {
+      const f = $('#ayf');
+      const r = await api('ayant:save', { EmployeId: emp.Id, Lien: f.Lien.value, Sexe: f.Sexe.value, Nom: f.Nom.value, Prenom: f.Prenom.value, DateNaissance: f.DateNaissance.value, ACharge: f.ACharge.checked });
+      toast('Ayant droit ajouté.'); openAyantsDroit(emp, r); return false;
+    } }] : []),
+    onOpen: (root) => { root.querySelectorAll('[data-ayd]').forEach((b) => { b.onclick = guard(async () => { const r = await api('ayant:delete', Number(b.dataset.ayd)); toast('Retiré.'); openAyantsDroit(emp, r); }); }); },
+  });
+}
+
+// ───────────── Départ : solde de tout compte et certificat de travail ─────────────
+const MOTIFS_DEPART = [['LICENCIEMENT', 'Licenciement'], ['LICENCIEMENT_ECO', 'Licenciement pour motif économique'], ['FAUTE_LOURDE', 'Licenciement pour faute lourde'],
+  ['DEMISSION', 'Démission'], ['FIN_CDD', 'Fin de CDD'], ['RETRAITE', 'Départ à la retraite'], ['DECES', 'Décès du travailleur'], ['RUPTURE_ESSAI', "Rupture pendant l'essai"]];
+async function openDepart(emp) {
+  if (!emp) return;
+  const opts = () => { const f = $('#depf'); return { employeId: emp.Id, dateSortie: f.dateSortie.value, motif: f.motif.value, preavis: f.preavis.value, joursConges: f.joursConges.value }; };
+  const rendre = async () => {
+    const zone = $('#depres'); zone.innerHTML = '<p class="muted">Calcul…</p>';
+    try {
+      const s = await api('fin:calcul', opts());
+      zone.innerHTML = `<p class="muted" style="margin:0 0 6px">Ancienneté : ${Math.floor(s.ancienneteMois / 12)} an(s) ${s.ancienneteMois % 12} mois · salaire moyen : <b>${fmt(s.salaireMoyen.moyenne)}</b> FCFA (${s.salaireMoyen.mois} mois) · congés restants : ${String(s.joursConges).replace('.', ',')} j · préavis : ${s.moisPreavis} mois${s.convention ? ` · ${esc(s.convention)}` : ''}</p>
+        <table class="mini"><tbody>${s.lignes.map((l) => `<tr><td>${esc(l.libelle)}</td><td class="muted">${esc(l.calcul)}</td><td class="n"><b>${fmt(l.montant)}</b></td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucune indemnité due.</td></tr>'}
+        <tr class="tot"><td colspan="2">Total des indemnités</td><td class="n">${fmt(s.total)}</td></tr></tbody></table>
+        ${s.notes.length ? `<ul class="ctl muted">${s.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`;
+    } catch (e) { zone.innerHTML = `<div class="banner err">${esc(e.message)}</div>`; }
+  };
+  openModal({
+    title: `Départ — ${emp.Nom} ${emp.Prenom}`, wide: true,
+    body: `<form id="depf" class="grid two" novalidate>
+      ${inp('Date de sortie', 'dateSortie', today(), 'date')}${sel('Motif', 'motif', MOTIFS_DEPART, 'LICENCIEMENT')}
+      ${sel('Préavis', 'preavis', [['DISPENSE_EMPLOYEUR', "Non effectué : dispense de l'employeur (indemnité due)"], ['EFFECTUE', 'Effectué (payé par les salaires)'], ['NON_EFFECTUE_SALARIE', "Non effectué à l'initiative du salarié"]], 'DISPENSE_EMPLOYEUR')}
+      ${inp('Jours de congé restants (vide = solde calculé)', 'joursConges', '', 'number', 'min="0" step="0.5"')}</form>
+      <div id="depres" style="margin-top:10px"></div>
+      <p class="muted" style="margin:8px 0 0">Taux tirés de la convention collective (Paramètres > Convention collective) et des paramètres légaux. Les montants sont à contrôler avant remise au salarié.</p>`,
+    buttons: [{ label: 'Fermer', onClick: () => true },
+      { label: 'Certificat de travail (PDF)', onClick: async () => { const r = await api('fin:pdf', opts(), 'certificat'); if (r && r.saved !== false) toast('Certificat de travail généré.'); return false; } },
+      { label: 'Reçu pour solde (PDF)', onClick: async () => { const r = await api('fin:pdf', opts(), 'solde'); if (r && r.saved !== false) toast('Reçu pour solde de tout compte généré.'); return false; } },
+      { label: 'Reporter dans la paie du mois', cls: 'p', onClick: async () => {
+        // confirmation en deux clics (une fenêtre de confirmation remplacerait celle-ci)
+        const b = [...document.querySelectorAll('.dlg .df button')].pop();
+        if (!b.dataset.ok) { b.dataset.ok = '1'; b.textContent = 'Confirmer : ajouter à la paie et enregistrer la sortie'; toast('Les indemnités seront ajoutées comme variables à la paie du mois de sortie, et la date de sortie enregistrée. Cliquez à nouveau pour confirmer.', 'warn'); return false; }
+        const r = await api('fin:reporter', opts()); toast(`${r.lignes} indemnité(s) reportée(s) dans la paie. Recalculez cet employé.`); return true;
+      } }],
+    onOpen: (root) => { const f = $('#depf', root); ['dateSortie', 'motif', 'preavis', 'joursConges'].forEach((n) => f[n].addEventListener('change', guard(rendre))); rendre(); },
+  });
+}
+
 // ───────────── Paie mensuelle ─────────────
 async function pagePaie() {
   const yearOpts = [state.annee - 1, state.annee, state.annee + 1];
   $('#page').innerHTML = `<div class="bar"><h2>Paie mensuelle</h2>
     <select id="mois">${MOIS.map((m, i) => `<option value="${i + 1}" ${i + 1 === state.mois ? 'selected' : ''}>${m}</option>`).join('')}</select>
     <input id="annee" type="number" value="${state.annee}" min="2000" max="2100"><span id="statut"></span><span class="sp"></span>
-    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
+    ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="exclus">Exclus du mois…</button><button id="ecarts">Écarts M-1</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
     <button id="acomptes">Acomptes</button>${can('export') ? '<button id="pdf">Bulletins PDF</button><button id="csv">Journal CSV</button>' : ''}</div>
+    <div id="exclban"></div><div id="valban"></div><div id="ctlban"></div>
     <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th class="n">Brut</th><th class="n">Cotis. sal.</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Autres ret.</th><th class="n">Net à payer</th><th class="n">Charges pat.</th><th class="n">Coût employeur</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
   void yearOpts;
   $('#mois').onchange = () => { state.mois = Number($('#mois').value); guard(loadPaie)(); };
   $('#annee').onchange = () => { state.annee = Number($('#annee').value) || state.annee; guard(loadPaie)(); };
   if ($('#calc')) $('#calc').onclick = guard(async () => {
     const btn = $('#calc'); btn.disabled = true; btn.textContent = 'Calcul…';
-    try {
-      const per = await api('per:open', state.annee, state.mois);
-      const r = await api('paie:calculer', per.Id);
-      toast(`${r.count} bulletin(s) calculé(s).`);
-      if (r.nonVerifies > 0) toast(`Attention : ${r.nonVerifies} paramètre(s) légal(aux) non vérifié(s). Contrôlez-les dans Paramètres avant d'utiliser ces bulletins.`, 'warn');
-    } finally { btn.disabled = false; btn.textContent = 'Calculer la paie'; }
-    await loadPaie();
+    try { await lancerCalcul(null); } finally { btn.disabled = false; btn.textContent = 'Calculer la paie'; }
   });
+  if ($('#calcsel')) $('#calcsel').onclick = guard(openCalculChoix);
+  if ($('#exclus')) $('#exclus').onclick = guard(() => openExclusions());
+  if ($('#ecarts')) $('#ecarts').onclick = () => { state.rapTab = 'ecarts'; state.rapMois = state.mois; state.rapAnnee = state.annee; go('rapports'); };
   if ($('#close')) $('#close').onclick = guard(async () => {
     if (!state.periode) return toast("Rien à clôturer : calculez d'abord la paie.", 'warn');
-    if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.`, 'Clôturer', 'd'))) return;
+    // Contrôle avant clôture : écarts avec le mois précédent
+    const ec = await api('rapport:data', 'ecarts', { annee: state.annee, mois: state.mois, seuil: 5 }).catch(() => null);
+    const nEc = ec ? Number((ec.kpis[0] || {}).value) || 0 : 0;
+    let ctrl = nEc ? `<br><br><b>Contrôle : ${nEc} agent(s) avec un écart de net d'au moins 5 % par rapport au mois précédent.</b> Vérifiez-les avant de clôturer (bouton « Écarts M-1 »).` : '';
+    if (state.validation && state.validation.obligatoire && state.validation.statut !== 'VALIDEE') return toast('Clôture impossible : la paie doit d\'abord être validée par un validateur.', 'err');
+    const ct = await api('paie:controles', state.periode.Id).catch(() => null);
+    if (ct && ct.bloquants) return toast(`Clôture impossible : ${ct.bloquants} bulletin(s) à net négatif. Voir le bandeau « Contrôles » au-dessus du journal.`, 'err');
+    if (ct && ct.alertes) ctrl += `<br><br><b>${ct.alertes} alerte(s)</b> (net nul, salaire sous le SMIG) : voir le bandeau « Contrôles ».`;
+    if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.${ctrl}`, 'Clôturer', 'd', true))) return;
     const r = await api('per:close', state.periode.Id);
     toast(`Période clôturée : ${r.archive.count} bulletin(s) figé(s)${r.archive.version > 1 ? ` (version ${r.archive.version})` : ''}.`);
     if (r.sauvegarde && r.sauvegarde.ok) toast('Base sauvegardée.');
@@ -727,6 +1093,79 @@ async function pagePaie() {
   await loadPaie();
 }
 
+/** Lance le calcul (tous les employés si `ids` est vide) et affiche le résultat. */
+async function lancerCalcul(ids) {
+  const per = await api('per:open', state.annee, state.mois);
+  const r = await api('paie:calculer', per.Id, ids && ids.length ? ids : null);
+  toast(ids && ids.length ? `${r.count} bulletin(s) recalculé(s) ; les autres bulletins n'ont pas changé.` : `${r.count} bulletin(s) calculé(s).`);
+  if (r.avertissements && r.avertissements.length) openModal({ title: 'Points à vérifier après le calcul', wide: true,
+    body: `<ul class="plain">${r.avertissements.map((a) => `<li>${esc(a)}</li>`).join('')}</ul><p class="muted">Les autres bulletins sont calculés. Corrigez la fiche de l'employé concerné (catégorie du contrat) ou la grille, puis recalculez <b>seulement cet employé</b> : bouton « Recalculer » sur sa ligne, ou « Calculer pour… ».</p>`,
+    buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
+  if (r.nonVerifies > 0) toast(`Attention : ${r.nonVerifies} paramètre(s) légal(aux) non vérifié(s). Contrôlez-les dans Paramètres avant d'utiliser ces bulletins.`, 'warn');
+  await loadPaie();
+}
+
+/** Choix des employés à (re)calculer. */
+async function openCalculChoix() {
+  const emps = await api('emp:list');
+  const faits = new Set(state.periode ? (await api('paie:journal', state.periode.Id)).map((b) => b.EmployeId) : []);
+  openModal({ title: `Calculer ${MOIS[state.mois - 1]} ${state.annee} pour certains employés`, wide: true,
+    body: `<p class="muted" style="margin-top:0">Seuls les employés cochés sont calculés ; les bulletins des autres ne changent pas.</p>
+      <div class="inline" style="margin-bottom:8px"><input id="cs_q" placeholder="Rechercher (nom, matricule)…" style="flex:1">
+        <button type="button" class="s" id="cs_none">Tout décocher</button></div>
+      <div class="tw" style="max-height:50vh"><table><thead><tr><th style="width:34px"></th><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Bulletin du mois</th></tr></thead><tbody>
+      ${emps.map((e) => `<tr data-q="${esc(`${e.Matricule} ${e.Nom} ${e.Prenom}`.toLowerCase())}"><td><input type="checkbox" class="cs" value="${e.Id}"></td>
+        <td>${esc(e.Matricule)}</td><td><b>${esc(e.Nom)}</b></td><td>${esc(e.Prenom)}</td><td>${faits.has(e.Id) ? '<span class="badge ok">Calculé</span>' : '<span class="badge">Pas encore</span>'}</td></tr>`).join('')}
+      </tbody></table></div><p class="muted" id="cs_n" style="margin:8px 0 0">0 employé choisi.</p>`,
+    buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Calculer les employés choisis', cls: 'p', onClick: async () => {
+      const ids = [...document.querySelectorAll('.cs:checked')].map((c) => Number(c.value));
+      if (!ids.length) { toast('Cochez au moins un employé.', 'warn'); return false; }
+      await lancerCalcul(ids); return true; } }],
+    onOpen: (root) => {
+      const compte = () => { $('#cs_n', root).textContent = `${root.querySelectorAll('.cs:checked').length} employé(s) choisi(s).`; };
+      root.querySelectorAll('.cs').forEach((c) => { c.onchange = compte; });
+      $('#cs_q', root).oninput = (ev) => { const q = ev.target.value.trim().toLowerCase(); root.querySelectorAll('tr[data-q]').forEach((tr) => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; }); };
+      $('#cs_none', root).onclick = () => { root.querySelectorAll('.cs').forEach((c) => { c.checked = false; }); compte(); };
+    } });
+}
+
+/** Employés exclus du mois ouvert : liste, réintégration, et exclusion (avec motif) d'un ou plusieurs agents. */
+async function openExclusions(preselection = []) {
+  const per = state.periode;
+  if (!per) throw new Error('Ouvrez la période avant d\'exclure des employés.');
+  const [emps, exclus, journal] = await Promise.all([api('emp:list'), api('excl:list', per.Id), api('paie:journal', per.Id)]);
+  const ex = new Set(exclus.map((x) => x.EmployeId)); const faits = new Set(journal.map((b) => b.EmployeId));
+  const candidats = emps.filter((e) => !ex.has(e.Id));
+  openModal({ title: `Employés exclus de ${MOIS[per.Mois - 1]} ${per.Annee}`, wide: true,
+    body: `<p class="muted" style="margin-top:0">Un employé exclu ne perçoit pas de salaire ce mois-ci : aucun bulletin n'est calculé pour lui (suspension du contrat, congé sans solde, mise à disposition…). Il reste actif et revient automatiquement le mois suivant.</p>
+      <h4 style="margin:6px 0">Exclus ce mois (${exclus.length})</h4>
+      ${exclus.length ? `<table class="mini"><tbody>${exclus.map((x) => `<tr><td><b>${esc(x.Nom)}</b> ${esc(x.Prenom)} <span class="muted">${esc(x.Matricule)}</span></td><td>${esc(x.Motif)}</td>
+        <td class="muted">${x.Par ? `par ${esc(x.Par)}` : ''}</td><td class="n"><button type="button" class="s" data-rein="${x.EmployeId}">Réintégrer</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Aucun.</p>'}
+      <h4 style="margin:14px 0 6px">Exclure des employés de ce mois</h4>
+      <div class="inline" style="margin-bottom:8px"><input id="ex_q" placeholder="Rechercher (nom, matricule)…" style="flex:1"></div>
+      <div class="tw" style="max-height:34vh"><table><tbody>
+      ${candidats.map((e) => `<tr data-q="${esc(`${e.Matricule} ${e.Nom} ${e.Prenom}`.toLowerCase())}"><td style="width:34px"><input type="checkbox" class="exc" value="${e.Id}" ${preselection.includes(e.Id) ? 'checked' : ''}></td>
+        <td>${esc(e.Matricule)}</td><td><b>${esc(e.Nom)}</b> ${esc(e.Prenom)}</td><td>${faits.has(e.Id) ? '<span class="muted">bulletin calculé : il sera supprimé</span>' : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="grid two" style="margin-top:10px">${inp('Motif *', 'ex_motif', '', 'text', 'maxlength="200" placeholder="Ex. suspension du contrat, congé sans solde"')}</div>`,
+    buttons: [{ label: 'Fermer', onClick: () => true }, { label: 'Exclure les employés cochés', cls: 'd', onClick: async () => {
+      const ids = [...document.querySelectorAll('.exc:checked')].map((c) => Number(c.value));
+      if (!ids.length) { toast('Cochez au moins un employé.', 'warn'); return false; }
+      const motif = $('[name=ex_motif]').value.trim();
+      if (!motif) { toast('Indiquez le motif.', 'warn'); return false; }
+      const r = await api('excl:add', { periodeId: per.Id, employeIds: ids, motif });
+      toast(`${r.exclus} employé(s) exclu(s) de ${MOIS[per.Mois - 1]} : aucun bulletin ne sera calculé pour eux ce mois-ci.`);
+      await loadPaie(); return true; } }],
+    onOpen: (root) => {
+      $('#ex_q', root).oninput = (ev) => { const q = ev.target.value.trim().toLowerCase(); root.querySelectorAll('tr[data-q]').forEach((tr) => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; }); };
+      root.querySelectorAll('[data-rein]').forEach((b) => { b.onclick = guard(async () => {
+        await api('excl:remove', { periodeId: per.Id, employeId: Number(b.dataset.rein) });
+        toast("Employé réintégré : cliquez sur « Recalculer » ou « Calculer pour… » pour établir son bulletin.");
+        closeModal(); await loadPaie(); await openExclusions();
+      }); });
+    } });
+}
+
 async function loadPaie() {
   state.periode = await api('per:get', state.annee, state.mois);
   state.travail = await api('per:ouverte');
@@ -745,21 +1184,113 @@ async function loadPaie() {
   else badge = `<span class="badge">En attente — clôturez d'abord ${esc(state.travail ? nom(state.travail) : '')}</span>`;
   $('#statut').innerHTML = badge;
   const show = (id, v) => { const b = $(id); if (b) { b.hidden = !v; b.style.display = v ? '' : 'none'; } };
-  show('#calc', estTravail); show('#close', estTravail); show('#cumuls', estTravail);
+  show('#calc', estTravail); show('#calcsel', estTravail); show('#exclus', estTravail); show('#ecarts', !!state.periode); show('#close', estTravail); show('#cumuls', estTravail);
   show('#ouvrir', !state.periode && !state.travail);
   show('#aller', !!state.travail && !estTravail);
   show('#rouvrir', !!(state.periode && state.periode.Cloturee && !state.travail && can('admin')));
+  // Employés exclus du mois : rappelés au-dessus du journal
+  const exclus = state.periode ? await api('excl:list', state.periode.Id).catch(() => []) : [];
+  $('#exclban').innerHTML = exclus.length ? `<div class="banner" style="margin:0 0 8px"><b>${exclus.length} employé(s) exclu(s) de ce mois</b> (pas de salaire, pas de bulletin) :
+    ${exclus.map((x) => `${esc(x.Nom)} ${esc(x.Prenom)} <span class="muted">(${esc(x.Motif)})</span>`).join(' · ')}${estTravail && can('paie') ? ' — <a href="#" id="exclgo">gérer</a>' : ''}</div>` : '';
+  if ($('#exclgo')) $('#exclgo').onclick = (ev) => { ev.preventDefault(); guard(openExclusions)(); };
+  // Validation par une seconde personne (obligatoire dès qu'un utilisateur Validateur actif existe)
+  const va = state.periode && rows.length ? await api('paie:validation', state.periode.Id).catch(() => null) : null;
+  state.validation = va;
+  const quandV = (d) => (d ? `${fmtDate(d)} à ${String(d).slice(11, 16)}` : '');
+  let vh = '';
+  if (va && va.obligatoire && !va.cloturee) {
+    const moiCalc = va.calculeePar && state.user && Number(va.calculeePar) === Number(state.user.id);
+    if (va.statut === 'VALIDEE') vh = `<div class="banner ok" style="margin:0 0 8px"><b>Paie validée</b> par ${esc(va.valideeParNom || '—')} le ${esc(quandV(va.valideeLe))}. Elle peut être clôturée et l'ordre de virement exporté.</div>`;
+    else {
+      vh = `<div class="banner" style="margin:0 0 8px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span><b>Paie à valider</b>${va.calculeeParNom ? ` — calculée par ${esc(va.calculeeParNom)} le ${esc(quandV(va.calculeeLe))}` : ''}. La clôture et l'ordre de virement attendent la validation.${va.rejet ? `<br><b>Rejetée</b> par ${esc(va.rejet.par || '—')} : « ${esc(va.rejet.motif)} »` : ''}</span>
+        ${can('valider') && !moiCalc ? '<span class="sp"></span><button id="valrej">Rejeter…</button><button class="p" id="valok">Valider la paie</button>' : can('valider') && moiCalc ? '<span class="sp"></span><span class="muted">Vous avez calculé cette paie : un autre validateur doit la valider.</span>' : ''}</div>`;
+    }
+  } else if (va && !va.obligatoire && can('admin') && !va.cloturee) {
+    vh = '<p class="muted" style="margin:0 0 8px">Validation par une seconde personne non activée : elle le devient dès qu\'un utilisateur de rôle « Validateur de la paie » est créé (Paramètres &gt; Utilisateurs).</p>';
+  }
+  $('#valban').innerHTML = vh;
+  if ($('#valok')) $('#valok').onclick = guard(async () => {
+    if (!(await confirmBox(`Valider la paie de ${MOIS[state.mois - 1]} ${state.annee} (${va.nbBulletins} bulletins) ? Vous attestez l'avoir contrôlée.`, 'Valider', 'p'))) return;
+    await api('paie:valider', state.periode.Id); toast('Paie validée.'); await loadPaie();
+  });
+  if ($('#valrej')) $('#valrej').onclick = guard(async () => {
+    openModal({ title: 'Rejeter la paie', body: '<p>Indiquez ce qui doit être corrigé. Le motif sera affiché à la personne qui calcule la paie.</p><form id="rejf" class="grid" novalidate><label class="f"><span>Motif</span><textarea name="motif" rows="3" maxlength="500"></textarea></label></form>',
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Rejeter', cls: 'd', onClick: async () => { await api('paie:rejeter', state.periode.Id, $('#rejf').motif.value); toast('Paie rejetée : le motif est affiché sur l\'écran Paie.'); await loadPaie(); return true; } }] });
+  });
+  // Contrôles de cohérence : net négatif (bloque la clôture), net nul, salaire sous le SMIG
+  const ct = state.periode && rows.length ? await api('paie:controles', state.periode.Id).catch(() => null) : null;
+  $('#ctlban').innerHTML = ct && ct.liste.length ? `<div class="banner ${ct.bloquants ? 'err' : ''}" style="margin:0 0 8px"><b>Contrôles : ${ct.bloquants ? `${ct.bloquants} bloquant(s)` : ''}${ct.bloquants && ct.alertes ? ', ' : ''}${ct.alertes ? `${ct.alertes} alerte(s)` : ''}</b>${ct.bloquants ? ' — la clôture est impossible tant qu\'ils ne sont pas corrigés' : ''}
+    <ul class="ctl">${ct.liste.slice(0, 8).map((x) => `<li><b>${esc(x.nom)}</b> <span class="muted">(${esc(x.matricule)})</span> : ${esc(x.message)}</li>`).join('')}${ct.liste.length > 8 ? `<li class="muted">… et ${ct.liste.length - 8} autre(s)</li>` : ''}</ul></div>` : '';
   const sum = (k) => rows.reduce((s, r) => s + Number(r[k]), 0);
   $('#tb').innerHTML = rows.length
     ? rows.map((r) => `<tr><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td><td class="n">${fmt(r.Brut)}</td><td class="n">${fmt(r.TotalCotisSalariales)}</td>
         <td class="n">${fmt(r.ImpotRevenu)}</td><td class="n">${fmt(r.TRIMF)}</td><td class="n">${fmt(r.AutresRetenues)}</td><td class="n"><b>${fmt(r.Net)}</b></td>
         <td class="n">${fmt(r.TotalCotisPatronales)}</td><td class="n">${fmt(r.CoutEmployeur)}</td>
-        <td class="n"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}</td></tr>`).join('')
+        <td class="n acts"><button class="s" data-det="${r.Id}">Détail</button> ${can('export') ? `<button class="s" data-pdf="${r.Id}">PDF</button>` : ''}${estTravail && can('paie') ? ` <button class="s" data-recalc="${r.EmployeId}" title="Recalculer seulement ce bulletin">Recalculer</button> <button class="s" data-excl="${r.EmployeId}" title="Pas de salaire ce mois-ci : le bulletin est supprimé">Exclure</button>` : ''}</td></tr>`).join('')
       + `<tr class="tot"><td colspan="3">Total (${rows.length})</td><td class="n">${fmt(sum('Brut'))}</td><td class="n">${fmt(sum('TotalCotisSalariales'))}</td><td class="n">${fmt(sum('ImpotRevenu'))}</td><td class="n">${fmt(sum('TRIMF'))}</td><td class="n">${fmt(sum('AutresRetenues'))}</td><td class="n">${fmt(sum('Net'))}</td><td class="n">${fmt(sum('TotalCotisPatronales'))}</td><td class="n">${fmt(sum('CoutEmployeur'))}</td><td></td></tr>`
     : `<tr><td colspan="12" class="empty">Aucun bulletin pour ${MOIS[state.mois - 1]} ${state.annee}.${can('paie') ? ' Cliquez sur « Calculer la paie ».' : ''}</td></tr>`;
   document.querySelectorAll('[data-det]').forEach((b) => { b.onclick = guard(() => openDetail(Number(b.dataset.det))); });
+  document.querySelectorAll('[data-excl]').forEach((b) => { b.onclick = guard(() => openExclusions([Number(b.dataset.excl)])); });
+  document.querySelectorAll('[data-recalc]').forEach((b) => { b.onclick = guard(async () => { b.disabled = true; b.textContent = 'Calcul…'; try { await lancerCalcul([Number(b.dataset.recalc)]); } finally { b.disabled = false; } }); });
   document.querySelectorAll('[data-pdf]').forEach((b) => { b.onclick = guard(async () => { const r = await api('paie:pdf', state.periode.Id, Number(b.dataset.pdf)); if (r.saved) toast('PDF enregistré.'); }); });
+  regrouperActions('#tb td.acts');
 }
+
+/**
+ * Bouton « Actions » : les boutons d'une cellule sont masqués et proposés dans une liste déroulante.
+ * Chaque choix actionne le bouton d'origine (mêmes contrôles, mêmes droits).
+ */
+function regrouperActions(selecteur) {
+  document.querySelectorAll(selecteur).forEach((td) => {
+    const btns = [...td.querySelectorAll(':scope > button')];
+    if (btns.length < 2) return;
+    btns.forEach((b) => { b.hidden = true; });
+    const t = document.createElement('button');
+    t.type = 'button'; t.className = 's actions-btn'; t.innerHTML = 'Actions <span aria-hidden="true">▾</span>';
+    t.setAttribute('aria-haspopup', 'menu'); t.setAttribute('aria-expanded', 'false');
+    t.onclick = (ev) => { ev.stopPropagation(); ouvrirMenuActions(t, btns); };
+    td.appendChild(t);
+  });
+}
+function fermerMenuActions() {
+  const m = document.getElementById('menu-actions');
+  if (m) { if (m._source) m._source.setAttribute('aria-expanded', 'false'); m.remove(); }
+  document.removeEventListener('click', fermerSiDehors, true);
+}
+function fermerSiDehors(ev) {
+  const m = document.getElementById('menu-actions');
+  if (m && (m.contains(ev.target) || (m._source && m._source.contains(ev.target)))) return;   // la liste et son bouton gèrent leurs clics
+  fermerMenuActions();
+}
+function ouvrirMenuActions(source, btns) {
+  const deja = document.getElementById('menu-actions');
+  fermerMenuActions();
+  if (deja && deja._source === source) return;            // second clic : fermeture
+  const m = document.createElement('div');
+  m.id = 'menu-actions'; m.className = 'menu-actions'; m.setAttribute('role', 'menu'); m._source = source; m._ouvert = Date.now();
+  btns.forEach((b) => {
+    const x = document.createElement('button');
+    x.type = 'button'; x.setAttribute('role', 'menuitem'); x.textContent = b.textContent.trim();
+    if (b.title) x.title = b.title;
+    if (/exclure|supprimer|désactiver/i.test(x.textContent)) x.className = 'd';
+    x.disabled = b.disabled;
+    x.onclick = (ev) => { ev.stopPropagation(); fermerMenuActions(); b.click(); };
+    m.appendChild(x);
+  });
+  document.body.appendChild(m);
+  const r = source.getBoundingClientRect();
+  const h = m.offsetHeight; const w = m.offsetWidth;
+  const haut = r.bottom + h + 8 > window.innerHeight ? r.top - h - 4 : r.bottom + 4;   // au-dessus si pas de place en bas
+  m.style.top = `${Math.max(8, haut)}px`;
+  m.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+  source.setAttribute('aria-expanded', 'true');
+  m.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { fermerMenuActions(); source.focus(); } });
+  const premier = m.querySelector('button:not([disabled])'); if (premier) premier.focus({ preventScroll: true });
+  setTimeout(() => document.addEventListener('click', fermerSiDehors, true), 0);
+}
+// un défilement ferme la liste (elle ne suit pas la ligne), sauf celui qui accompagne l'ouverture
+window.addEventListener('scroll', (ev) => { const m = document.getElementById('menu-actions'); if (m && !m.contains(ev.target) && Date.now() - m._ouvert > 250) fermerMenuActions(); }, true);
+window.addEventListener('resize', fermerMenuActions);
 
 async function openDetail(bulletinId) {
   const b = await api('paie:detail', state.periode.Id, bulletinId);
@@ -896,7 +1427,7 @@ const KINDS = {
   trimf: { title: 'Barème TRIMF (revenu annuel)', cols: [['SalaireMin', 'Revenu annuel de', 'n'], ['SalaireMax', 'à', 'n'], ['Montant', 'TRIMF annuelle', 'n'], ['DateDebut', 'Début', 'd'], ['DateFin', 'Fin', 'd'], ['Verifie', 'Vérifié', 'b']],
     fields: [['SalaireMin', 'Revenu annuel : de (FCFA)', 'number'], ['SalaireMax', 'Revenu annuel : à (vide = sans limite)', 'number'], ['Montant', 'TRIMF annuelle (FCFA, retenue par 12e chaque mois)', 'number'], ['DateDebut', 'Date de début', 'date'], ['DateFin', 'Date de fin', 'date'], ['Verifie', 'Barème vérifié auprès de la source officielle', 'check']] },
 };
-const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['ent', 'Entreprise'], ['users', 'Utilisateurs'], ['audit', "Journal d'audit"], ['backup', 'Sauvegarde'], ['diag', 'Diagnostic']];
+const TABS = [['param', 'Paramètres légaux'], ['ir', 'Barème IR'], ['trimf', 'Barème TRIMF'], ['cat', 'Catégories'], ['classe', 'Classes professionnelles'], ['conv', 'Convention collective'], ['treiz', '13ème mois'], ['ent', 'Entreprise'], ['users', 'Utilisateurs'], ['audit', "Journal d'audit"], ['backup', 'Sauvegarde'], ['diag', 'Diagnostic']];
 const TABS_ADMIN = new Set(['users', 'audit', 'backup', 'diag']);
 
 async function pageParams() {
@@ -907,6 +1438,8 @@ async function pageParams() {
   if (KINDS[state.paramTab]) await tabKind(state.paramTab);
   else if (state.paramTab === 'cat' || state.paramTab === 'classe') await tabCategories(state.paramTab);
   else if (state.paramTab === 'ent') await tabEntreprise();
+  else if (state.paramTab === 'conv') await tabConvention();
+  else if (state.paramTab === 'treiz') await tabTreizieme();
   else if (state.paramTab === 'audit') await tabAudit();
   else if (state.paramTab === 'backup') await tabSauvegarde();
   else if (state.paramTab === 'diag') await tabDiagnostic();
@@ -942,11 +1475,124 @@ const MODE_RUB = { FIXE: 'Montant fixe', POURCENTAGE: '% salaire de base', VARIA
 
 // ───────────── Rubriques de paie (module autonome) ─────────────
 async function pageRubriques() {
-  const tabs = [['catalogue', 'Catalogue des rubriques'], ['affectations', 'Affectations aux employés']];
+  const tabs = [['catalogue', 'Catalogue des rubriques'], ['tableau', 'Montants par agent'], ['affectations', 'Affectations aux employés']];
   $('#page').innerHTML = `<div class="tabs">${tabs.map(([id, t]) => `<button data-rubtab="${id}" class="${state.rubTab === id ? 'on' : ''}">${t}</button>`).join('')}</div><div id="tabc"></div>`;
   document.querySelectorAll('[data-rubtab]').forEach((b) => { b.onclick = () => { state.rubTab = b.dataset.rubtab; guard(pageRubriques)(); }; });
   if (state.rubTab === 'affectations') await tabRubriquesAffectations();
+  else if (state.rubTab === 'tableau') await tabRubriquesTableau();
   else await tabRubriquesCatalogue();
+}
+
+// ───────────── Montants des rubriques par agent (tableau modifiable, import/export Excel) ─────────────
+async function tabRubriquesTableau() {
+  const t = await api('emprub:tableau', state.tabDate || null);
+  state.tabDate = t.date;
+  const write = can('write') && can('paie');
+  const utilisees = new Set(); for (const v of Object.values(t.valeurs)) for (const k of Object.keys(v)) utilisees.add(Number(k));
+  state.tabCols = state.tabCols || [];
+  const cols = t.rubriques.filter((r) => utilisees.has(r.Id) || state.tabCols.includes(r.Id));
+  const autres = t.rubriques.filter((r) => !cols.includes(r));
+  const modifs = new Map();   // « emp|rub » → valeur saisie
+  const val = (e, r) => ((t.valeurs[e.Id] || {})[r.Id]);
+  $('#tabc').innerHTML = `<div class="bar"><h2>Montants des rubriques par agent</h2>
+      <input id="tb_q" type="search" placeholder="Rechercher un agent…" value="${esc(state.tabQ || '')}">
+      <span class="sp"></span>
+      <button id="tb_exp">Exporter vers Excel</button>${write ? ' <button id="tb_imp">Importer (Excel/CSV)…</button>' : ''}</div>
+    <p class="muted" style="margin-top:0">Montant mensuel affecté à chaque agent (taux pour une rubrique en %). ${write ? "Modifiez les cases puis cliquez sur « Enregistrer » : une case vidée retire la rubrique à l'agent. Pour un grand nombre d'agents : « Exporter vers Excel », modifiez le fichier, puis « Importer »." : ''}</p>
+    <div class="bar" style="gap:10px">
+      ${inp("Valeurs en vigueur au / date d'effet des modifications", 'tb_date', t.date, 'date')}
+      ${write && autres.length ? sel('Ajouter une colonne', 'tb_add', [['', '— rubrique —']].concat(autres.map((r) => [r.Id, `${r.Libelle} (${r.Code})`])), '') : ''}
+      <span class="sp"></span>${write ? '<span class="muted" id="tb_etat">Aucune modification en cours</span> <button class="p" id="tb_save">Enregistrer</button>' : ''}</div>
+    <div class="tw" style="max-height:62vh;overflow:auto"><table class="grid-saisie"><thead><tr><th style="position:sticky;left:0;background:#F5F8F7;z-index:2">Agent</th>
+      ${cols.map((r) => `<th class="n" style="min-width:120px">${esc(r.Libelle)}${r.Pourcentage ? ' (%)' : ''}<br><span class="muted" style="font-weight:400">${esc(r.Code)}${r.Type === 'RETENUE' ? ' · retenue' : ''}</span></th>`).join('')}
+      </tr></thead><tbody>
+      ${t.employes.map((e) => `<tr data-q="${esc(`${e.Matricule} ${e.Nom} ${e.Prenom}`.toLowerCase())}"><td style="position:sticky;left:0;background:#fff;white-space:nowrap"><b>${esc(e.Nom)}</b> ${esc(e.Prenom)} <span class="muted">${esc(e.Matricule)}</span></td>
+        ${cols.map((r) => { const v = val(e, r); return `<td class="n">${write ? `<input class="tb_c" data-e="${e.Id}" data-r="${r.Id}" data-p="${r.Pourcentage ? 1 : 0}" data-v="${v == null ? '' : v}" type="text" inputmode="decimal" value="${v == null ? '' : String(v).replace('.', ',')}" style="width:110px;text-align:right">` : (v == null ? '' : r.Pourcentage ? `${String(v).replace('.', ',')} %` : fmt(v))}</td>`; }).join('')}</tr>`).join('') || `<tr><td class="empty" colspan="${cols.length + 1}">Aucun agent actif.</td></tr>`}
+      </tbody></table></div>`;
+  const filtre = () => { const q = (state.tabQ || '').trim().toLowerCase(); document.querySelectorAll('tr[data-q]').forEach((tr) => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; }); };
+  $('#tb_q').oninput = (ev) => { state.tabQ = ev.target.value; filtre(); }; filtre();
+  $('[name=tb_date]').onchange = (ev) => { if (modifs.size && !confirm('Les modifications non enregistrées seront perdues. Continuer ?')) { ev.target.value = t.date; return; } state.tabDate = ev.target.value; guard(tabRubriquesTableau)(); };
+  if ($('[name=tb_add]')) $('[name=tb_add]').onchange = (ev) => { if (!ev.target.value) return; state.tabCols.push(Number(ev.target.value)); guard(tabRubriquesTableau)(); };
+  $('#tb_exp').onclick = guard(async () => { const r = await api('import:modele', 'tableau'); if (r.saved) toast('Tableau exporté.'); });
+  if ($('#tb_imp')) $('#tb_imp').onclick = () => openImport('tableau', () => guard(tabRubriquesTableau)());
+  // Saisie libre « 120 000 », « 2,5 » : lue comme un nombre ; une saisie illisible est signalée, jamais prise pour un retrait
+  const lireCase = (txt) => { const t = String(txt).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.'); if (t === '') return ''; const n = Number(t); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+  const invalides = new Set();
+  const etat = () => {
+    if (!$('#tb_save')) return;
+    $('#tb_save').textContent = modifs.size ? `Enregistrer (${modifs.size})` : 'Enregistrer';
+    $('#tb_etat').textContent = invalides.size ? `${invalides.size} case(s) illisible(s), en rouge` : modifs.size ? `${modifs.size} modification(s) non enregistrée(s)` : 'Aucune modification en cours';
+  };
+  document.querySelectorAll('.tb_c').forEach((c) => {
+    c.oninput = () => {
+      const k = `${c.dataset.e}|${c.dataset.r}`;
+      const v = lireCase(c.value);
+      invalides.delete(k);
+      if (Number.isNaN(v) || (c.dataset.p === '1' && v > 100)) { invalides.add(k); modifs.delete(k); c.style.background = '#FDE2E1'; }
+      else if (String(v) === String(c.dataset.v)) { modifs.delete(k); c.style.background = ''; }
+      else { modifs.set(k, v); c.style.background = '#FFF4D6'; }
+      etat();
+    };
+  });
+  if ($('#tb_save')) $('#tb_save').onclick = guard(async () => {
+    if (invalides.size) { toast('Corrigez les cases en rouge (nombre positif ; taux de 0 à 100).', 'warn'); return; }
+    if (!modifs.size) { toast("Aucune modification à enregistrer. Les montants importés sont déjà enregistrés : modifiez une case pour l'enregistrer."); return; }
+    const dateEffet = $('[name=tb_date]').value;
+    const changements = [...modifs].map(([k, v]) => { const [e, r] = k.split('|').map(Number); return { EmployeId: e, RubriqueId: r, valeur: v === '' ? null : Number(v) }; });
+    if (!(await confirmBox(`Enregistrer ${changements.length} modification(s) avec effet au ${fmtDate(dateEffet)} ? Les mois antérieurs gardent les anciens montants.`, 'Enregistrer', 'p'))) return;
+    const r = await api('emprub:tableauMaj', { dateEffet, changements });
+    toast(`${r.crees} ajout(s), ${r.modifies} modification(s), ${r.retires} retrait(s). Recalculez la paie du mois pour l'appliquer.`);
+    if (r.erreurs.length) {
+      const nom = (id) => { const e = t.employes.find((x) => x.Id === id); return e ? `${e.Nom} ${e.Prenom}` : id; };
+      openModal({ title: 'Modifications refusées', wide: true, body: `<ul class="plain">${r.erreurs.map((x) => `<li><b>${esc(nom(x.EmployeId))}</b> · ${esc(x.rubrique)} : ${esc(x.erreur)}</li>`).join('')}</ul>`, buttons: [{ label: 'Fermer', cls: 'p', onClick: () => true }] });
+    }
+    await tabRubriquesTableau();
+  });
+}
+
+// ───────────── Prêts : échéancier, remboursement anticipé, solde ─────────────
+async function openEcheancier(id, apres) {
+  const d = await api('pret:detail', id);
+  const p = d.pret; const ecrit = can('paie');
+  const STY = { 'Retenue': 'ok', 'Ce mois': 'warn', 'À venir': '', 'Soldé': 'ok', 'Non retenue': 'warn' };
+  openModal({ title: `Échéancier — ${p.Rubrique} · ${p.Nom} ${p.Prenom}`, wide: true,
+    body: `<div class="kpis" style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:10px">
+        <div><span class="muted">Prêt</span><br><b>${fmt(d.montant)} FCFA</b> sur ${d.duree} mois (dès ${fmtDate(p.DateDebut)})</div>
+        <div><span class="muted">Retenu sur les bulletins</span><br><b>${fmt(d.retenu)}</b></div>
+        <div><span class="muted">Remboursé directement</span><br><b>${fmt(d.rembourse)}</b></div>
+        <div><span class="muted">Reste dû</span><br><b style="font-size:16px">${fmt(d.reste)} FCFA</b></div></div>
+      <div class="tw" style="max-height:44vh"><table><thead><tr><th>N°</th><th>Mois</th><th class="n">Échéance</th><th>État</th><th class="n">Reste après</th></tr></thead><tbody>
+      ${d.lignes.map((l) => `<tr><td>${l.n}/${d.duree}</td><td>${esc(l.mois)}</td><td class="n">${l.montant ? fmt(l.montant) : '—'}</td><td><span class="badge ${STY[l.statut] || ''}">${esc(l.statut)}</span></td><td class="n">${fmt(l.reste)}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${d.remboursements.length ? `<h4 style="margin:12px 0 4px">Remboursements directs</h4><table class="mini"><tbody>${d.remboursements.map((x) => `<tr><td>${fmtDate(x.DateOperation)}</td><td>${x.Type === 'SOLDE' ? 'Solde du prêt' : `Remboursement anticipé (${x.Option_ === 'MENSUALITE' ? 'mensualité réduite' : 'durée raccourcie'})`}</td><td class="n">${fmt(x.Montant)}</td><td class="muted">${esc(x.Commentaire || '')}</td><td class="n">${ecrit ? `<button type="button" class="s" data-ranul="${x.Id}">Annuler</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+      <p class="muted" style="margin-bottom:0">Les échéances à venir sont une projection : elles suivent le reste dû. Un mois sans retenue (agent exclu, par exemple) est rattrapé sur la dernière échéance. Mois ouvert : ${esc(d.moisOuvert)}.</p>`,
+    buttons: (ecrit && d.reste > 0 ? [
+      { label: 'Remboursement anticipé…', onClick: () => { openRemboursement(d, 'ANTICIPE', apres); return false; } },
+      { label: 'Solder le prêt…', cls: 'd', onClick: () => { openRemboursement(d, 'SOLDE', apres); return false; } },
+    ] : []).concat([{ label: 'Fermer', cls: 'p', onClick: () => true }]),
+    onOpen: (root) => {
+      root.querySelectorAll('[data-ranul]').forEach((b) => { b.onclick = guard(async () => {
+        if (!(await confirmBox('Annuler ce remboursement ? Le reste dû et les échéances seront recalculés.', 'Annuler le remboursement', 'd'))) return;
+        await api('pret:annuler', Number(b.dataset.ranul)); toast('Remboursement annulé. Recalculez la paie du mois.'); closeModal(); if (apres) apres(); await openEcheancier(id, apres);
+      }); });
+    } });
+}
+
+function openRemboursement(d, type, apres) {
+  const p = d.pret; const solde = type === 'SOLDE';
+  openModal({ title: solde ? `Solder le prêt — ${p.Nom} ${p.Prenom}` : `Remboursement anticipé — ${p.Nom} ${p.Prenom}`,
+    body: `<form id="rbf" class="grid two" novalidate>
+      <p class="muted span2" style="margin:0">L'agent rembourse directement (espèces, virement), hors bulletin. Reste dû : <b>${fmt(d.reste)} FCFA</b>.</p>
+      ${solde ? `<p class="span2" style="margin:0">Montant du solde : <b>${fmt(d.reste)} FCFA</b>. Plus aucune retenue ne sera faite sur les bulletins.</p>` : inp('Montant remboursé (FCFA) *', 'montant', '', 'number', 'min="1" step="1"')}
+      ${inp("Date de l'opération *", 'date', today(), 'date')}
+      ${solde ? '' : sel('Ensuite', 'option', [['DUREE', 'Garder la mensualité : le prêt se termine plus tôt'], ['MENSUALITE', 'Garder la date de fin : les mensualités baissent']], 'DUREE', 'span2')}
+      ${inp('Commentaire (n° de reçu…)', 'commentaire', '', 'text', 'maxlength="200"')}
+    </form>`,
+    buttons: [{ label: 'Annuler', onClick: () => true }, { label: solde ? 'Solder le prêt' : 'Enregistrer le remboursement', cls: solde ? 'd' : 'p', onClick: async () => {
+      const f = formData($('#rbf'));
+      await api('pret:rembourser', { id: p.Id, type, ...f });
+      toast(solde ? 'Prêt soldé. Recalculez la paie du mois.' : 'Remboursement enregistré. Recalculez la paie du mois pour appliquer la nouvelle échéance.');
+      if (apres) apres(); await openEcheancier(p.Id, apres); return false; } }] });
 }
 
 async function tabRubriquesCatalogue() {
@@ -968,7 +1614,7 @@ async function tabRubriquesCatalogue() {
       const g = r.Type === 'GAIN';
       const isSys = !!r.EstSysteme;
       return `<tr><td><b>${esc(r.Code)}</b>${isSys ? ' <span class="badge">Système</span>' : ''}</td><td>${esc(r.Libelle)}</td><td>${esc(TYPE_RUB[r.Type] || r.Type)}</td>
-        <td>${esc(MODE_RUB[r.ModeCalcul] || r.ModeCalcul || 'Montant fixe')}${r.Type === 'RETENUE' ? `<br><span class="muted">${r.BaseRetenue === 'BRUT_IMPOSABLE' ? 'sur brut imposable' : 'sur net après impôt'}${r.Echelonne ? ' · prêt échelonné' : ''}</span>` : (g && r.ProrataJours ? '<br><span class="muted">au prorata des jours travaillés</span>' : '')}</td>
+        <td>${esc(MODE_RUB[r.ModeCalcul] || r.ModeCalcul || 'Montant fixe')}${r.ModeCalcul === 'POURCENTAGE' && Number(r.TauxDefaut) > 0 ? ` : <b>${esc(String(Number(r.TauxDefaut)).replace('.', ','))} %</b>` : ''}${r.Type === 'RETENUE' ? `<br><span class="muted">${r.BaseRetenue === 'BRUT_IMPOSABLE' ? 'sur brut imposable' : 'sur net après impôt'}${r.Echelonne ? ' · prêt échelonné' : ''}</span>` : (g && r.ProrataJours ? '<br><span class="muted">au prorata des jours travaillés</span>' : '')}</td>
         <td>${g ? yes(r.Imposable) : '—'}</td><td>${g ? yes(r.SoumisCotisation) : '—'}</td><td>${g ? yes(r.SoumisCfceTrimf) : '—'}</td>
         <td class="n">${g && Number(r.PlafondExoneration) > 0 ? fmt(r.PlafondExoneration) : ''}</td>
         <td>${esc(r.CompteComptable || '')}</td><td class="n">${r.Ordre}</td>
@@ -988,6 +1634,8 @@ async function tabRubriquesCatalogue() {
         ${inp('Libellé *', 'Libelle', v.Libelle || '', 'text', 'required maxlength="100"')}
         ${r ? `<label class="f"><span>Type</span><input value="${esc(TYPE_RUB[v.Type] || v.Type)}" disabled></label>` : sel('Type', 'Type', [['GAIN', 'Gain (prime, indemnité…)'], ['RETENUE', 'Retenue (acompte, prêt…)']], v.Type)}
         ${isSys ? `<label class="f"><span>Mode de calcul</span><input value="${esc(MODE_RUB[v.ModeCalcul] || v.ModeCalcul)}" disabled></label>` : sel('Mode de calcul', 'ModeCalcul', [['FIXE', 'Montant fixe mensuel'], ['POURCENTAGE', 'Pourcentage du salaire de base'], ['VARIABLE', 'Variable (saisie mensuelle)'], ['HEURES', 'En heures (heures supplémentaires)']], v.ModeCalcul || 'FIXE')}
+        <div id="rtx" class="span2" style="${v.ModeCalcul === 'POURCENTAGE' && !isSys ? '' : 'display:none'}">${inp('Taux (% du salaire de base)', 'TauxDefaut', v.TauxDefaut == null ? '' : Number(v.TauxDefaut), 'number', 'min="0.01" max="100" step="any"')}
+          <p class="muted" style="margin:4px 0 0">Montant = salaire de base × taux. Ce taux est repris à chaque affectation de la rubrique à un agent ; il reste modifiable agent par agent (Rubriques de paie &gt; Affectations, fiche de l'employé ou « Montants par agent »).</p></div>
         <div id="rmaj" class="span2" style="${v.ModeCalcul === 'HEURES' && !isSys ? '' : 'display:none'}">${inp('Majoration (%) : montant = heures × taux horaire × (1 + majoration)', 'Majoration', v.Majoration == null ? '' : v.Majoration, 'number', 'min="0" max="300" step="any"')}
           <p class="muted" style="margin:4px 0 0">Taux horaire = salaire de base ÷ heures mensuelles du contrat (173,33 h). Vérifiez les majorations avec votre convention collective.</p></div>
         ${sel('Compte comptable', 'CompteComptable', accounts, v.CompteComptable || '')}
@@ -1017,7 +1665,10 @@ async function tabRubriquesCatalogue() {
         const typeSel = $('[name=Type]', root);
         if (typeSel) typeSel.addEventListener('change', () => { $('#rgain', root).style.display = typeSel.value === 'GAIN' ? '' : 'none'; $('#rret', root).style.display = typeSel.value === 'RETENUE' ? '' : 'none'; });
         const modeSel = $('[name=ModeCalcul]', root);
-        if (modeSel) modeSel.addEventListener('change', () => { $('#rmaj', root).style.display = modeSel.value === 'HEURES' ? '' : 'none'; });
+        // champ masqué = désactivé (sinon une valeur invalide cachée bloquerait l'enregistrement)
+        const syncTx = () => { const on = !!modeSel && modeSel.value === 'POURCENTAGE'; $('#rtx', root).style.display = on ? '' : 'none'; $('[name=TauxDefaut]', root).disabled = !on; };
+        syncTx();
+        if (modeSel) modeSel.addEventListener('change', () => { $('#rmaj', root).style.display = modeSel.value === 'HEURES' ? '' : 'none'; syncTx(); });
       },
     });
   };
@@ -1041,20 +1692,21 @@ async function tabRubriquesAffectations() {
       <select id="re_f"><option value="">Tous les employés</option>${emps.map((e) => `<option value="${e.Id}" ${String(state.rubEmp) === String(e.Id) ? 'selected' : ''}>${esc(e.Nom)} ${esc(e.Prenom)} (${esc(e.Matricule)})</option>`).join('')}</select>
       <select id="rr_f"><option value="">Toutes les rubriques</option>${rubs.map((r) => `<option value="${r.Id}" ${String(state.rubRub) === String(r.Id) ? 'selected' : ''}>${esc(r.Libelle)} (${esc(r.Code)})</option>`).join('')}</select>
       <select id="ra_f"><option value="1" ${state.rubActifOnly ? 'selected' : ''}>Actives uniquement</option><option value="0" ${!state.rubActifOnly ? 'selected' : ''}>Tout l'historique</option></select>
-      <span class="sp"></span>${write ? '<button class="p" id="addaff">+ Affecter une rubrique</button>' : ''}</div>
+      <span class="sp"></span>${write && can('paie') ? '<button id="impaff">Importer (Excel/CSV)…</button> ' : ''}${write ? '<button class="p" id="addaff">+ Affecter une rubrique</button>' : ''}</div>
     <p class="muted" style="margin-top:0">Les affectations actives sur la période sont reprises automatiquement lors du calcul mensuel. Clôturez une affectation avec une date de fin pour conserver l'historique.</p>
     <div class="tw"><table><thead><tr><th>Employé</th><th>Rubrique</th><th>Mode</th><th class="n">Valeur</th><th>Du</th><th>Au</th><th>Commentaire</th><th></th></tr></thead><tbody>
       ${rows.map((r) => {
         const closed = r.DateFin && r.DateFin < tday;
-        const val = r.MontantPret > 0 ? `${fmt(r.MontantPret)} FCFA sur ${r.DureeMois} mois<br><span class="muted">${fmt(r.Montant)} FCFA / mois</span>` : (r.ModeCalcul === 'POURCENTAGE' ? `${esc(String(r.Taux).replace('.', ','))} %` : `${fmt(r.Montant)} FCFA`);
+        const ancAuto = r.RubriqueCode === 'PRIME_ANC' && !rubs.some((x) => x.Code === 'PRIME_ANC');
+        const val = r.MontantPret > 0 ? `${fmt(r.MontantPret)} FCFA sur ${r.DureeMois} mois<br><span class="muted">${fmt(r.Montant)} FCFA / mois · reste ${fmt(Math.max(0, r.MontantPret - (r.Rembourse || 0)))}</span>` : (r.ModeCalcul === 'POURCENTAGE' ? `${esc(String(r.Taux).replace('.', ','))} %` : `${fmt(r.Montant)} FCFA`);
         return `<tr><td><b>${esc(r.Nom)}</b> ${esc(r.Prenom)} <span class="muted">${esc(r.Matricule)}</span></td>
-          <td>${esc(r.Rubrique)} <span class="muted">${esc(r.RubriqueCode)}</span>${r.Type === 'RETENUE' ? ' <span class="badge warn">Retenue</span>' : ''}</td>
+          <td>${esc(r.Rubrique)} <span class="muted">${esc(r.RubriqueCode)}</span>${r.Type === 'RETENUE' ? ' <span class="badge warn">Retenue</span>' : ''}${ancAuto && !closed ? ' <span class="badge warn">Ignorée : calcul automatique</span>' : ''}</td>
           <td>${esc(MODE_RUB[r.ModeCalcul] || r.ModeCalcul)}</td>
           <td class="n"><b>${val}</b></td>
           <td>${fmtDate(r.DateDebut)}</td>
           <td>${r.DateFin ? `${fmtDate(r.DateFin)}${closed ? ' <span class="badge">Clôturée</span>' : ''}` : '<span class="badge ok">En cours</span>'}</td>
           <td class="muted">${esc(r.Commentaire || '')}</td>
-          <td class="n">${write ? `<button class="s" data-eaf="${r.Id}">Modifier</button> ${!closed ? `<button class="s" data-caf="${r.Id}">Clôturer</button> ` : ''}<button class="s d" data-daf="${r.Id}">Supprimer</button>` : ''}</td></tr>`;
+          <td class="n">${r.MontantPret > 0 ? `<button class="s" data-ech="${r.Id}">Échéancier</button> ` : ''}${write ? `${ancAuto ? '' : `<button class="s" data-eaf="${r.Id}">Modifier</button> `}${!closed ? `<button class="s" data-caf="${r.Id}">Clôturer</button> ` : ''}<button class="s d" data-daf="${r.Id}">Supprimer</button>` : ''}</td></tr>`;
       }).join('') || '<tr><td colspan="8" class="empty">Aucune affectation pour ces critères.</td></tr>'}</tbody></table></div>`;
 
   const openAff = (r) => {
@@ -1092,6 +1744,8 @@ async function tabRubriquesAffectations() {
           $('#aff_pret', root).style.display = isPret ? '' : 'none';
           $('[name=Montant]', root).required = !isPct && !isPret;
           $('[name=Taux]', root).required = !!isPct;
+          // nouvelle affectation : taux de la rubrique proposé (modifiable)
+          if (isPct && !r && Number(cur.TauxDefaut) > 0) $('[name=Taux]', root).value = Number(cur.TauxDefaut);
           $('[name=MontantPret]', root).required = isPret;
           $('[name=DureeMois]', root).required = isPret;
           const info = () => {
@@ -1110,7 +1764,9 @@ async function tabRubriquesAffectations() {
   $('#rr_f').onchange = () => { state.rubRub = $('#rr_f').value; guard(tabRubriquesAffectations)(); };
   $('#ra_f').onchange = () => { state.rubActifOnly = $('#ra_f').value === '1'; guard(tabRubriquesAffectations)(); };
   if ($('#addaff')) $('#addaff').onclick = () => openAff(null);
+  if ($('#impaff')) $('#impaff').onclick = () => openImport('affectations', () => guard(tabRubriquesAffectations)());
   document.querySelectorAll('[data-eaf]').forEach((b) => { b.onclick = () => openAff(rows.find((x) => x.Id === Number(b.dataset.eaf))); });
+  document.querySelectorAll('[data-ech]').forEach((b) => { b.onclick = guard(() => openEcheancier(Number(b.dataset.ech), () => guard(tabRubriquesAffectations)())); });
   document.querySelectorAll('[data-caf]').forEach((b) => {
     b.onclick = () => {
       const r = rows.find((x) => x.Id === Number(b.dataset.caf));
@@ -1143,6 +1799,144 @@ async function tabEntreprise() {
   $('#entf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('ent:save', formData(ev.target)); toast('Entreprise enregistrée.'); });
 }
 
+// ───────────── 13ème mois ─────────────
+async function tabTreizieme() {
+  const d = await api('treiz:detail'); const ro = !can('admin');
+  const c = d.config || { actif: false, mois: 12, mode: 'RUBRIQUES', montant: null, rubriques: ['SALBASE', 'PRIME_ANC'], prorata: false };
+  $('#tabc').innerHTML = `<div class="bar"><h2>13ème mois</h2></div>
+    <p class="muted" style="margin:0 0 12px">Le 13ème mois est versé avec la paie du mois choisi. Il s'ajoute au brut et au brut imposable de ce mois (IR, TRIMF et cotisations calculés en conséquence).</p>
+    <section class="dcard"><form id="trf" novalidate><fieldset ${ro ? 'disabled' : ''}>
+      <div class="grid two">
+        ${chk('Verser un 13ème mois', 'actif', c.actif)}
+        ${sel('Mois de versement', 'mois', MOIS.map((m, i) => [i + 1, m]), c.mois)}
+        ${sel('Montant', 'mode', [['RUBRIQUES', "Somme des rubriques affectées à l'agent (cochées ci-dessous)"], ['FORFAIT', 'Montant forfaitaire, le même pour tous']], c.mode, 'span2')}
+      </div>
+      <div id="tr_rub" style="margin-top:10px"><div class="muted" style="margin-bottom:6px">Rubriques qui composent le 13ème mois (montants du mois de versement, salaire de base du contrat sans retenue d'absence) :</div>
+        <div class="grid two">${d.rubriques.map((r) => `<label class="f chk"><input type="checkbox" class="tr_r" value="${esc(r.Code)}" ${c.rubriques.includes(r.Code) ? 'checked' : ''}> <span>${esc(r.Libelle)} <span class="muted">(${esc(r.Code)})</span></span></label>`).join('')}</div></div>
+      <div id="tr_mt" class="grid two" style="margin-top:10px">${inp('Montant forfaitaire (FCFA)', 'montant', c.montant != null ? c.montant : '', 'number', 'min="1" step="1"')}</div>
+      <div style="margin-top:10px">${chk("Au prorata du temps de présence dans l'année (agents embauchés en cours d'année)", 'prorata', c.prorata)}</div>
+      <p class="muted" style="margin:10px 0 0"><b>Forfait propre à un agent :</b> affectez-lui la rubrique « 13ème mois » avec le montant voulu (fiche employé, Rubriques de paie, ou Variables du mois de versement). Ce montant remplace le calcul ci-dessus pour cet agent. Hors du mois de versement, la rubrique n'est jamais payée.</p>
+      ${ro ? '' : '<p style="margin:12px 0 0"><button class="p" type="submit">Enregistrer</button></p>'}
+    </fieldset></form></section>`;
+  const f = $('#trf');
+  // Le champ masqué est désactivé : un contrôle invalide caché bloquait l'enregistrement sans aucun message
+  const sync = () => { const forfait = f.mode.value === 'FORFAIT'; $('#tr_rub').style.display = forfait ? 'none' : ''; $('#tr_mt').style.display = forfait ? '' : 'none'; f.montant.disabled = !forfait; };
+  f.mode.onchange = sync; sync();
+  f.onsubmit = guard(async (ev) => {
+    ev.preventDefault();
+    const v = formData(f); v.rubriques = [...f.querySelectorAll('.tr_r:checked')].map((x) => x.value);
+    await api('treiz:save', v);
+    const lib = v.rubriques.map((c) => (d.rubriques.find((r) => r.Code === c) || {}).Libelle || c).join(' + ');
+    toast(`13ème mois enregistré${v.mode === 'FORFAIT' ? ' (forfait)' : ` : ${lib}`}. Recalculez la paie du mois de versement.`); tabTreizieme();
+  });
+}
+
+// ───────────── Convention collective ─────────────
+async function tabConvention() {
+  const [d, travail] = await Promise.all([api('conv:detail'), api('per:ouverte').catch(() => null)]); const ro = !can('admin');
+  // Date d'effet proposée : 1er jour de la période de paie ouverte, pour que le changement s'applique à la paie en cours
+  const effet = travail ? `${travail.Annee}-${String(travail.Mois).padStart(2, '0')}-01` : `${today().slice(0, 7)}-01`;
+  const aideEffet = travail ? `Pour s'appliquer à la paie de ${MOIS[travail.Mois - 1]} ${travail.Annee} (période ouverte), la date d'effet doit être au plus tard le ${fmtDate(effet)}. Une date postérieure ne s'appliquera qu'aux mois suivants.` : '';
+  const conv = d.conventions.find((c) => c.Code === d.conventionCode);
+  const auj = today();
+  const enCours = (r) => fmtIso(r.DateDebut) <= auj && (!r.DateFin || fmtIso(r.DateFin) >= auj);
+  const regles = Object.keys(d.types).map((t) => ({ type: t, versions: d.regles.filter((r) => r.Type === t) }));
+  const dates = [...new Set(d.grilles.map((g) => fmtIso(g.DateDebut)))].sort().reverse();
+  const anc = (d.regles.find((r) => r.Type === 'ANCIENNETE' && enCours(r)) || {}).Valeur;
+  const grilleCourante = d.grilles.filter(enCours);
+  const ex = [2, 3, 5, 7, 8, 10, 15, 20, 25, 30];
+  $('#tabc').innerHTML = `<div class="bar"><h2>Convention collective</h2></div>
+    <p class="muted" style="margin:0 0 12px">La convention de votre secteur fixe la grille des salaires minimums par catégorie et plusieurs règles de calcul (prime d'ancienneté, congés, indemnités de fin de contrat). Chaque règle est datée : une révision ne modifie pas les mois déjà calculés.</p>
+    <section class="dcard"><form id="convf"><fieldset ${ro ? 'disabled' : ''}><div class="grid two">
+      ${sel("Secteur d'activité / convention appliquée", 'conventionCode', [['', '— Aucune (règles saisies à la main)']].concat(d.conventions.map((c) => [c.Code, `${c.Libelle}${c.Secteur ? ` — ${c.Secteur}` : ''}`])), d.conventionCode || '', 'span2')}
+      ${chk("Calculer automatiquement la prime d'ancienneté selon la convention", 'primeAncienneteAuto', d.primeAncienneteAuto)}
+      ${sel("Base de calcul de la prime d'ancienneté (toutes périodes)", 'primeAncienneteBase', [['SALAIRE_BASE', "Salaire de base de l'employé (contrat)"], ['GRILLE', 'Salaire de la grille de sa catégorie (minimum conventionnel)']], d.primeAncienneteBase || ((d.regles.find((r) => r.Type === 'ANCIENNETE') || {}).Valeur || {}).base || 'GRILLE')}
+      </div>${conv && conv.Reference ? `<p class="muted" style="margin:6px 0 0">Référence : ${esc(conv.Reference)}</p>` : ''}
+      <p class="muted" style="margin:6px 0 0">Calcul automatique : la prime (base choisie × taux de la convention selon l'ancienneté) est ajoutée à chaque bulletin, à partir de la date d'ancienneté de l'employé (ou de sa date d'embauche). Une prime d'ancienneté saisie à la main est alors ignorée. Après un changement, recalculez la paie du mois ouvert.</p>
+      ${ro ? '' : '<p style="margin:10px 0 0"><button class="p" type="submit">Enregistrer</button></p>'}</fieldset></form></section>
+    ${!conv ? '' : `
+    <div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Règles de la convention</h2></div>
+    <div class="tw"><table><thead><tr><th style="width:170px">Règle</th><th>En vigueur</th><th>Depuis</th><th>Contrôle</th><th></th></tr></thead><tbody>
+    ${regles.map(({ type, versions }) => { const r = versions.find(enCours) || versions[0];
+      return `<tr><td><b>${esc(d.types[type])}</b></td><td class="wrap">${r ? `${esc(r.Resume)}${r.Source ? `<div class="muted" style="font-size:12px;margin-top:3px">Source : ${esc(r.Source)}</div>` : ''}` : '<span class="muted">Non définie</span>'}</td>
+      <td style="white-space:nowrap">${r ? fmtDate(r.DateDebut) : ''}</td>
+      <td style="white-space:nowrap">${r ? (r.Verifie ? '<span class="badge ok">Vérifiée</span>' : '<span class="badge warn">À vérifier</span>') : ''}</td>
+      <td class="n"><div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">${ro ? '' : `${r ? `<button class="s" data-verif="${r.Id}" data-v="${r.Verifie ? 0 : 1}">${r.Verifie ? 'Annuler la vérif.' : 'Marquer vérifiée'}</button>` : ''}<button class="s" data-regle="${type}">Nouvelle version…</button>`}
+      ${versions.length > 1 ? `<button class="s" data-hist="${type}">Historique (${versions.length})</button>` : ''}</div></td></tr>`; }).join('')}
+    </tbody></table></div>
+    ${anc ? `<div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Taux de prime d'ancienneté en vigueur</h2></div>
+    <div class="tw"><table><thead><tr><th>Ancienneté</th>${ex.map((a) => `<th class="n">${a} ans</th>`).join('')}</tr></thead><tbody>
+      <tr><td>Taux</td>${ex.map((a) => `<td class="n">${String(tauxAnc(anc, a)).replace('.', ',')} %</td>`).join('')}</tr></tbody></table></div>` : ''}
+    <div class="bar" style="margin-top:16px"><h2 style="font-size:15px">Grille des salaires</h2><span class="muted">${grilleCourante.length ? `en vigueur depuis le ${fmtDate(grilleCourante[0].DateDebut)}` : ''}</span><span class="sp"></span>
+      ${dates.length > 1 ? sel('', 'gdate', dates.map((x, i) => [x, `Grille du ${fmtDate(x)}${i ? '' : ' (la plus récente)'}`]), dates[0]) : ''}
+      ${ro || dates.length < 2 ? '' : '<button class="d" id="gdel">Supprimer cette grille</button>'}${ro ? '' : '<button class="p" id="gnew">Nouvelle grille…</button>'}</div>
+    <div class="tw" id="gtab"></div>`}`;
+  const tableGrille = (date) => {
+    const lignes = d.grilles.filter((g) => fmtIso(g.DateDebut) === date);
+    $('#gtab').innerHTML = `<table><thead><tr><th>Catégorie</th><th>Libellé</th><th class="n">Salaire minimum (FCFA)</th>${anc ? '<th class="n">Prime à 10 ans</th>' : ''}<th>Source</th></tr></thead><tbody>
+      ${lignes.map((g) => `<tr><td>${esc(g.CategorieCode)}</td><td>${esc(g.Libelle || '')}</td><td class="n">${fmt2(g.Montant)}</td>${anc ? `<td class="n">${fmt(g.Montant * tauxAnc(anc, 10) / 100)}</td>` : ''}<td class="muted">${esc(g.Source || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune grille saisie.</td></tr>'}</tbody></table>`;
+  };
+  if (conv) {
+    tableGrille(dates[0] || '');
+    if ($('[name=gdate]')) $('[name=gdate]').onchange = (ev) => { tableGrille(ev.target.value); if ($('#gdel')) $('#gdel').hidden = ev.target.value !== dates[0]; };
+  }
+  if ($('#gdel')) $('#gdel').onclick = guard(async () => {
+    if (!(await confirmBox(`Supprimer la grille du ${fmtDate(dates[0])} ? La grille du ${fmtDate(dates[1])} redeviendra celle en vigueur. Recalculez ensuite les mois ouverts.`, 'Supprimer', 'd'))) return;
+    await api('conv:grilleSuppr', { dateDebut: dates[0] }); toast('Grille supprimée.'); tabConvention();
+  });
+  $('#convf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('conv:choisir', formData(ev.target)); toast('Convention enregistrée.'); tabConvention(); });
+  document.querySelectorAll('[data-verif]').forEach((b) => { b.onclick = guard(async () => { await api('conv:verifier', b.dataset.verif, b.dataset.v === '1'); tabConvention(); }); });
+  document.querySelectorAll('[data-hist]').forEach((b) => { b.onclick = () => {
+    const v = d.regles.filter((r) => r.Type === b.dataset.hist);
+    openModal({ title: `Historique — ${d.types[b.dataset.hist]}`, wide: true, body: `<div class="tw"><table><thead><tr><th>Du</th><th>Au</th><th>Règle</th><th>Source</th></tr></thead><tbody>
+      ${v.map((r) => `<tr><td style="white-space:nowrap">${fmtDate(r.DateDebut)}</td><td style="white-space:nowrap">${r.DateFin ? fmtDate(r.DateFin) : 'en cours'}</td><td class="wrap">${esc(r.Resume)}</td><td class="wrap muted">${esc(r.Source || '')}</td></tr>`).join('')}</tbody></table></div>`,
+      buttons: (ro ? [] : [{ label: 'Supprimer la version la plus récente', cls: 'd', onClick: async () => {
+        if (!(await confirmBox(`Supprimer la version du ${fmtDate(v[0].DateDebut)} ? La version précédente redeviendra celle en vigueur.`, 'Supprimer', 'd'))) return false;
+        await api('conv:regleSuppr', v[0].Id); toast('Version supprimée.'); tabConvention(); return true; } }]).concat([{ label: 'Fermer', cls: 'p', onClick: () => true }]) });
+  }; });
+  document.querySelectorAll('[data-regle]').forEach((b) => { b.onclick = () => {
+    const type = b.dataset.regle; const r = d.regles.find((x) => x.Type === type && enCours(x)) || d.regles.find((x) => x.Type === type);
+    openModal({ title: `Nouvelle version — ${d.types[type]}`, wide: true,
+      body: `<p class="muted">La version en vigueur s'arrêtera la veille de la date d'effet. Les mois déjà calculés ne sont pas modifiés. Format : JSON (reprenez la version actuelle et changez les valeurs).</p>
+        <form id="rgf" class="grid two">${inp("Date d'effet *", 'dateDebut', effet, 'date', 'required')}${inp('Source (texte, avenant, article)', 'source', '')}
+        ${aideEffet ? `<p class="muted span2" style="margin:-4px 0 0">${aideEffet}</p>` : ''}
+        ${type === 'ANCIENNETE' ? `<p class="muted span2" style="margin:0">La base de calcul (salaire de base ou grille) se règle en haut de l'écran, pour toutes les périodes.</p>` : ''}
+        <label class="f span2"><span>Règle</span><textarea name="valeur" rows="10" style="font-family:monospace;font-size:12px">${esc(JSON.stringify(r ? r.Valeur : {}, null, 2))}</textarea></label></form>`,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => {
+        const f = formData($('#rgf'));
+        await api('conv:regle', { type, ...f }); toast('Règle enregistrée (à vérifier).'); tabConvention(); return true; } }] });
+  }; });
+  if ($('#gnew')) $('#gnew').onclick = () => {
+    const cur = new Map(grilleCourante.map((g) => [g.CategorieCode, g]));
+    const codes = [...new Set(d.grilles.map((g) => g.CategorieCode))].sort();
+    openModal({ title: 'Nouvelle grille des salaires', wide: true,
+      body: `<p class="muted">Saisissez les nouveaux salaires minimums. La grille actuelle reste appliquée aux mois antérieurs à la date d'effet : pour qu'une paie utilise la nouvelle grille, la date d'effet doit être au plus tard le dernier jour de ce mois (ex. 01/11/2026 pour la paie de novembre 2026), puis recalculez la paie.</p>
+        <form id="gnf"><div class="grid two">${inp("Date d'effet *", 'dateDebut', effet, 'date', 'required')}${inp('Source (accord, avenant)', 'source', '')}
+        ${aideEffet ? `<p class="muted span2" style="margin:-4px 0 0">${aideEffet}</p>` : ''}</div>
+        <div class="tw" style="max-height:50vh"><table><thead><tr><th>Catégorie</th><th class="n">Actuel</th><th class="n">Nouveau montant</th></tr></thead><tbody>
+        ${codes.map((c) => `<tr><td>${esc(c)} <span class="muted">${esc((cur.get(c) || {}).Libelle || '')}</span></td><td class="n">${cur.get(c) ? fmt2(cur.get(c).Montant) : ''}</td>
+          <td class="n"><input name="m_${esc(c)}" type="number" step="0.01" min="0" value="${cur.get(c) ? cur.get(c).Montant : ''}" style="width:140px;text-align:right"></td></tr>`).join('')}
+        </tbody></table></div></form>`,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer la grille', cls: 'p', onClick: async () => {
+        const f = formData($('#gnf')); const montants = {};
+        for (const [k, v] of Object.entries(f)) if (k.startsWith('m_') && v !== '' && Number(v) !== Number((cur.get(k.slice(2)) || {}).Montant)) montants[k.slice(2)] = Number(v);
+        await api('conv:grille', { dateDebut: f.dateDebut, source: f.source, montants }); toast('Nouvelle grille enregistrée.'); tabConvention(); return true; } }] });
+  };
+}
+const fmtIso = (v) => (v ? String(v instanceof Date ? v.toISOString() : v).slice(0, 10) : '');
+const fmt2 = (n) => { const x = Number(n); const d = Number.isInteger(x) ? 0 : 2; return new Intl.NumberFormat('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d }).format(x); };
+/** Même calcul que convention.tauxAnciennete (serveur), pour l'affichage du barème. */
+function tauxAnc(r, annees) {
+  const debut = Number(r.debutAnnees) || 0; let n = annees;
+  if (n < debut) return 0;
+  if (Number(r.plafondAnnees) > 0) n = Math.min(n, Number(r.plafondAnnees));
+  const pal = (r.paliers || []).slice().sort((a, b) => a.deAnnee - b.deAnnee);
+  const pts = (y) => { let p = 0; for (const x of pal) if (y >= x.deAnnee) p = Number(x.points); return p; };
+  if (r.mode === 'TAUX_X_ANNEES') return Math.round(pts(n) * n * 100) / 100;
+  let t = Number(r.tauxDebut) || 0; for (let y = debut + 1; y <= n; y++) t += pts(y);
+  return Math.round(t * 100) / 100;
+}
+
 async function tabUsers() {
   const users = await api('users:list');
   $('#tabc').innerHTML = `<div class="bar"><h2>Utilisateurs</h2><span class="sp"></span><button class="p" id="addu">+ Nouvel utilisateur</button></div>
@@ -1156,6 +1950,10 @@ async function tabUsers() {
   buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Créer', cls: 'p', onClick: async () => { const f = $('#uf'); if (!f.reportValidity()) return false; await api('users:create', formData(f)); toast('Utilisateur créé : il choisira son mot de passe à sa première connexion.'); pageParams(); return true; } }] });
   document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = guard(async () => { await api('users:setActive', Number(b.dataset.act), b.dataset.v === '1'); pageParams(); }); });
   document.querySelectorAll('[data-unlock]').forEach((b) => { b.onclick = guard(async () => { await api('users:unlock', Number(b.dataset.unlock)); toast('Connexion débloquée.'); }); });
+  document.querySelectorAll('[data-r2fa]').forEach((b) => { b.onclick = guard(async () => {
+    if (!(await confirmBox("Réinitialiser la double authentification de cet utilisateur ? Ses codes ne fonctionneront plus ; il l'activera de nouveau à sa prochaine connexion (obligatoire pour un administrateur).", 'Réinitialiser', 'd'))) return;
+    await api('users:reset2fa', Number(b.dataset.r2fa)); toast('Double authentification réinitialisée.'); pageParams();
+  }); });
   document.querySelectorAll('[data-pw]').forEach((b) => { b.onclick = () => openModal({ title: 'Réinitialiser le mot de passe', body: `<form id="pf" autocomplete="off">${inp('Mot de passe provisoire', 'pw', '', 'password', 'required')}<p class="muted">${esc(REGLE_MDP)} L'utilisateur devra le changer à sa prochaine connexion.</p></form>`,
     buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => { const f = $('#pf'); if (!f.reportValidity()) return false; await api('users:resetPassword', Number(b.dataset.pw), f.pw.value); toast('Mot de passe provisoire enregistré.'); pageParams(); return true; } }] }); });
 }
@@ -1164,11 +1962,22 @@ async function tabUsers() {
 const ACTION_LABEL = {
   CONNEXION: 'Connexion', ECHEC_CONNEXION: 'Échec de connexion', CONNEXION_BLOQUEE: 'Connexion bloquée', DEBLOCAGE: 'Déblocage',
   CREATION: 'Création', MODIFICATION: 'Modification', SUPPRESSION: 'Suppression', DESACTIVATION: 'Désactivation',
+  MODIFICATION_DETAIL: 'Modification (avant → après)', VALIDATION: 'Validation de la paie', REJET_PAIE: 'Rejet de la paie', ANNULATION_VALIDATION: 'Validation annulée',
   CLOTURE: 'Clôture', REOUVERTURE: 'Réouverture', ARCHIVAGE: 'Archivage', CALCUL: 'Calcul',
-  REINIT_MDP: 'Réinitialisation du mot de passe', CHANGEMENT_MDP: 'Changement de mot de passe', ECHEC_CHANGEMENT_MDP: 'Échec de changement de mot de passe',
+  REINIT_MDP: 'Réinitialisation du mot de passe', ACTIVATION_2FA: 'Activation de la double authentification', DESACTIVATION_2FA: 'Désactivation de la double authentification',
+  REINITIALISATION_2FA: 'Réinitialisation de la double authentification', CODES_SECOURS_2FA: 'Nouveaux codes de secours', EXCLUSION: 'Exclusion du mois', REINTEGRATION: 'Réintégration',
+  REMBOURSEMENT_PRET: 'Remboursement anticipé', SOLDE_PRET: 'Solde de prêt', CHANGEMENT_MDP: 'Changement de mot de passe', ECHEC_CHANGEMENT_MDP: 'Échec de changement de mot de passe',
   EXPORT_PDF: 'Export PDF', EXPORT_COMPTA: 'Export comptable', EXPORT_AUDIT: "Export du journal d'audit",
   SAUVEGARDE: 'Sauvegarde', ECHEC_SAUVEGARDE: 'Échec de sauvegarde',
 };
+/** Valeurs avant / après d'une modification détaillée : « Banque : CBAO → SGBS ». */
+function diffAudit(avant, apres) {
+  let a; let b;
+  try { a = JSON.parse(avant); b = JSON.parse(apres); } catch { return esc(String(apres)); }
+  const v = (x) => (x === null || x === undefined ? '<span class="muted">vide</span>' : esc(typeof x === 'number' ? fmt(x) : String(x)));
+  return Object.keys(b).map((k) => `<div><b>${esc(k)}</b> : ${v(a[k])} → ${v(b[k])}</div>`).join('');
+}
+
 async function tabAudit() {
   const f = state.auditF || (state.auditF = { du: '', au: '', utilisateurId: '', action: '', texte: '', page: 1 });
   const [r, users] = await Promise.all([api('audit:list', f), api('users:list')]);
@@ -1185,7 +1994,7 @@ async function tabAudit() {
     <div class="tw"><table><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Objet</th><th>Détails</th></tr></thead><tbody>
     ${r.rows.map((x) => `<tr><td style="white-space:nowrap">${esc(fmtDate(x.DateAction))} ${esc(String(x.DateAction).slice(11, 19))}</td><td>${esc(x.Utilisateur || '—')}</td>
       <td>${alerte(x.Action) ? `<span class="badge warn">${esc(ACTION_LABEL[x.Action] || x.Action)}</span>` : esc(ACTION_LABEL[x.Action] || x.Action)}</td>
-      <td>${esc(x.Entite)}${x.EntiteId != null ? ` <span class="muted">n° ${esc(x.EntiteId)}</span>` : ''}</td><td class="wrap">${esc(x.Details || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune action pour ces critères.</td></tr>'}
+      <td>${esc(x.Entite)}${x.EntiteId != null ? ` <span class="muted">n° ${esc(x.EntiteId)}</span>` : ''}</td><td class="wrap">${x.Avant && x.Apres ? diffAudit(x.Avant, x.Apres) : esc(x.Details || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune action pour ces critères.</td></tr>'}
     </tbody></table></div>
     <div class="bar pager"><span class="sp"></span><button id="aprev" ${r.page <= 1 ? 'disabled' : ''}>‹ Précédent</button><span class="muted">Page ${r.page} / ${pages}</span><button id="anext" ${r.page >= pages ? 'disabled' : ''}>Suivant ›</button></div>`;
   $('#af').onsubmit = (ev) => { ev.preventDefault(); state.auditF = { ...formData(ev.target), page: 1 }; guard(tabAudit)(); };
@@ -1198,6 +2007,7 @@ async function tabAudit() {
 // ───────────── Sauvegarde ─────────────
 async function tabSauvegarde() {
   const e = await api('backup:state');
+  const a = await api('backup:auto');
   const taille = (o) => (o == null ? '' : o > 1048576 ? `${(o / 1048576).toFixed(1).replace('.', ',')} Mo` : `${Math.round(o / 1024)} Ko`);
   const quand = (d) => `${fmtDate(d)} ${String(d).slice(11, 16)}`;
   $('#tabc').innerHTML = `<div class="bar"><h2>Sauvegarde de la base</h2><span class="sp"></span><button class="p" id="bkrun" ${e.dossier ? '' : 'disabled'}>Sauvegarder maintenant</button></div>
@@ -1212,11 +2022,56 @@ async function tabSauvegarde() {
         <p class="muted" style="margin:6px 0 0">Chaque fichier est vérifié par SQL Server juste après sa création.</p>
         ${e.derniere ? `<p style="margin:10px 0 0">Dernière sauvegarde : <b>${esc(quand(e.derniere.date))}</b> (${esc(e.derniere.motif)})</p>` : '<p style="margin:10px 0 0"><span class="badge warn">Aucune sauvegarde faite depuis PaieGestion</span></p>'}</section>
     </div>
+    <section class="dcard" style="margin-top:14px"><div class="dch"><h3>Sauvegarde automatique et copie hors serveur</h3>
+      ${a.etat ? `<span class="sp"></span><span class="badge ${a.etat.ok ? 'ok' : 'err'}">${a.etat.ok ? 'Dernière : réussie' : 'Dernière : en échec'} le ${esc(quand(a.etat.date))}</span>` : ''}</div>
+      ${a.etat && !a.etat.ok ? `<div class="banner err" style="margin:6px 0">${esc(a.etat.message || '')}</div>` : ''}
+      <form id="bkauto" class="grid two" novalidate>
+        <label class="f chk span2"><input type="checkbox" name="auto" ${a.auto ? 'checked' : ''}> <span>Sauvegarder automatiquement chaque jour</span></label>
+        ${inp('Heure de la sauvegarde', 'heure', a.heure, 'time')}
+        ${inp('Conserver les copies (jours)', 'conservation', a.conservation, 'number', 'min="7" max="3650"')}
+        <label class="f span2"><span>Dossier de copie (disque externe, partage d'un autre ordinateur…), vu depuis l'ordinateur où tourne PaieGestion</span><input name="copie" value="${esc(a.copie)}" placeholder="E:\\Copies PaieGestion  ou  \\\\autre-pc\\copies"></label>
+        <p class="muted span2" style="margin:0">La sauvegarde a lieu à l'heure choisie si PaieGestion est ouvert, sinon dès son prochain démarrage. Les 3 copies les plus récentes sont toujours gardées.</p>
+        <div class="span2" style="display:flex;gap:8px"><button type="submit" class="p">Enregistrer</button><button type="button" id="bkautorun" ${e.dossier ? '' : 'disabled'}>Sauvegarder et copier maintenant</button></div>
+      </form>
+      <div class="dch" style="margin-top:14px"><h3>Chiffrement des copies</h3><span class="sp"></span>${a.chiffrement ? `<span class="badge ok">Activé</span>` : '<span class="badge warn">Non activé</span>'}</div>
+      ${a.chiffrement
+        ? `<p style="margin:4px 0">Les copies sont chiffrées (.pgbk). Empreinte de la clé : <b>${esc(a.empreinteCle)}</b>. Pour restaurer une copie, il faut le fichier de clé et sa phrase secrète : <code>node scripts\\dechiffrer-sauvegarde.js "copie.pgbk" "clé.pem"</code>.</p>
+           <div style="display:flex;gap:8px"><button id="bkcle">Remplacer la clé…</button><button id="bkclesup" class="d">Désactiver le chiffrement</button></div>`
+        : `<p style="margin:4px 0">Sans chiffrement, quiconque récupère une copie peut lire les salaires, les comptes bancaires et les pièces d'identité. Créez une clé : le fichier de clé est téléchargé une seule fois ; gardez-le hors du serveur (clé USB au coffre) avec sa phrase secrète.</p>
+           <div><button id="bkcle" class="p">Créer la clé de chiffrement…</button></div>`}
+    </section>
     <div class="bar" style="margin-top:14px"><h2 style="font-size:15px">Sauvegardes récentes</h2></div>
     <div class="tw"><table><thead><tr><th>Date</th><th>Fichier</th><th class="n">Taille</th><th></th></tr></thead><tbody>
     ${e.historique.rows.map((h, i) => `<tr><td style="white-space:nowrap">${esc(quand(h.Date))}</td><td class="wrap">${esc(h.Fichier)}</td><td class="n">${esc(taille(h.Taille))}</td><td class="n"><button class="s" data-rest="${i}">Restaurer…</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">Aucune sauvegarde trouvée.</td></tr>'}
     </tbody></table></div>`;
   $('#bkf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('backup:setFolder', ev.target.dossier.value); toast('Dossier enregistré.'); tabSauvegarde(); });
+  $('#bkauto').onsubmit = guard(async (ev) => {
+    ev.preventDefault(); const f = ev.target;
+    await api('backup:autoSave', { auto: f.auto.checked, heure: f.heure.value, conservation: f.conservation.value, copie: f.copie.value });
+    toast('Réglages enregistrés.'); tabSauvegarde();
+  });
+  $('#bkautorun').onclick = guard(async () => {
+    const b = $('#bkautorun'); b.disabled = true; b.textContent = 'Sauvegarde et copie en cours…';
+    try { const r = await api('backup:autoRun'); if (r.ok) toast(r.copie ? `Sauvegarde copiée${r.chiffree ? ' et chiffrée' : ''} : ${r.copie}` : 'Base sauvegardée (aucun dossier de copie indiqué).'); else toast(r.message, 'err'); } finally { b.disabled = false; }
+    await tabSauvegarde();
+  });
+  $('#bkcle').onclick = guard(async () => {
+    openModal({ title: a.chiffrement ? 'Remplacer la clé de chiffrement' : 'Créer la clé de chiffrement', body: `
+      <p>Choisissez une <b>phrase secrète</b> d'au moins 12 caractères (par exemple quatre mots). Elle protège le fichier de clé qui va être téléchargé.</p>
+      <p class="banner" style="margin:8px 0"><b>Important :</b> sans ce fichier ET sans la phrase, les copies chiffrées sont <b>définitivement illisibles</b>. Gardez le fichier hors du serveur (clé USB au coffre) et la phrase en lieu sûr.${a.chiffrement ? ' Les copies déjà faites restent lisibles avec l\'ancienne clé : conservez-la aussi.' : ''}</p>
+      <form id="clef" class="grid" novalidate>${inp('Phrase secrète', 'p1', '', 'password', 'autocomplete="new-password"')}${inp('Répétez la phrase', 'p2', '', 'password', 'autocomplete="new-password"')}</form>`,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Créer et télécharger la clé', cls: 'p', onClick: async () => {
+        const f = $('#clef');
+        if (f.p1.value.length < 12) { toast('La phrase doit faire au moins 12 caractères.', 'warn'); return false; }
+        if (f.p1.value !== f.p2.value) { toast('Les deux saisies sont différentes.', 'warn'); return false; }
+        const r = await api('backup:cleCreer', f.p1.value);
+        toast(`Clé créée (empreinte ${r.empreinte}). Rangez le fichier téléchargé en lieu sûr.`); tabSauvegarde(); return true;
+      } }] });
+  });
+  if ($('#bkclesup')) $('#bkclesup').onclick = guard(async () => {
+    if (!(await confirmBox('Désactiver le chiffrement ? Les prochaines copies seront en clair. Les copies déjà chiffrées restent lisibles avec la clé actuelle.', 'Désactiver', 'd'))) return;
+    await api('backup:cleSupprimer'); toast('Chiffrement désactivé.'); tabSauvegarde();
+  });
   $('#bkrun').onclick = guard(async () => {
     const b = $('#bkrun'); b.disabled = true; b.textContent = 'Sauvegarde en cours…';
     try { const r = await api('backup:run'); toast(`Base sauvegardée : ${r.fichier}`); } finally { b.disabled = false; b.textContent = 'Sauvegarder maintenant'; }
@@ -1256,14 +2111,16 @@ async function tabCategories(kind) {
     : "Les classes professionnelles (ou échelons) s'ajoutent à la catégorie dans la fiche de l'employé et sur le bulletin. Créez celles de votre entreprise."}</div>
     <div class="bar"><h2>${isCat ? 'Catégories professionnelles' : 'Classes professionnelles'}</h2><span class="sp"></span>${can('admin') ? '<button class="p" id="addc">+ Ajouter</button>' : ''}</div>
     <div class="tw"><table><thead><tr><th>Code</th><th>Libellé</th>${isCat ? '<th class="n">Salaire minimum</th>' : ''}<th>Actif</th><th></th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td>${esc(r.Code)}</td><td>${esc(r.Libelle)}</td>${isCat ? `<td class="n">${r.SalaireMinimum != null ? fmt(r.SalaireMinimum) : ''}</td>` : ''}<td>${yes(r.Actif)}</td>
+    ${rows.map((r) => `<tr><td>${esc(r.Code)}</td><td>${esc(r.Libelle)}</td>${isCat ? `<td class="n">${r.SalaireMinimum != null ? fmt(r.SalaireMinimum) : ''}${r.EnGrille ? ' <span class="badge" title="Montant de la grille de la convention collective">grille</span>' : ''}</td>` : ''}<td>${yes(r.Actif)}</td>
       <td class="n">${can('admin') ? `<button class="s" data-ec="${r.Id}">Modifier</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">Aucune ligne.</td></tr>`}</tbody></table></div>`;
   const edit = (r) => {
     const v = r || { Actif: true };
     openModal({ title: r ? `${isCat ? 'Catégorie' : 'Classe'} ${v.Code}` : `Nouvelle ${isCat ? 'catégorie' : 'classe'}`, body: `<form id="cf"><div class="grid two">
       ${r ? `<label class="f"><span>Code</span><input value="${esc(v.Code)}" disabled></label>` : inp('Code *', 'Code', '', 'text', 'required maxlength="20" style="text-transform:uppercase"')}
       ${inp('Libellé *', 'Libelle', v.Libelle || '', 'text', 'required maxlength="100"')}
-      ${isCat ? inp('Salaire minimum (FCFA, facultatif)', 'SalaireMinimum', v.SalaireMinimum != null ? v.SalaireMinimum : '', 'number', 'min="0" step="1"') : ''}
+      ${isCat ? (v.EnGrille ? `<input type="hidden" name="SalaireMinimum" value="${v.SalaireMinimum != null ? esc(v.SalaireMinimum) : ''}"><label class="f"><span>Salaire minimum (FCFA)</span><input value="${fmt(v.SalaireMinimum)}" disabled></label>
+        <p class="muted span2" style="margin:0">Ce montant vient de la <b>grille de la convention collective</b> et sert au calcul de la prime d'ancienneté. Pour le changer : Paramètres &gt; Convention collective &gt; « Nouvelle grille », avec sa date d'effet.</p>`
+        : inp('Salaire minimum (FCFA, facultatif)', 'SalaireMinimum', v.SalaireMinimum != null ? v.SalaireMinimum : '', 'number', 'min="0" step="1"')) : ''}
       ${r ? chk('Actif', 'Actif', v.Actif) : ''}</div></form>`,
     buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Enregistrer', cls: 'p', onClick: async () => { const f = $('#cf'); if (!f.reportValidity()) return false; const d = formData(f); d.Id = r ? r.Id : null; await api('cat:save', k, d); toast('Enregistré.'); pageParams(); return true; } }] });
   };
@@ -1295,7 +2152,7 @@ async function tabDemandes() {
     ${rows.map((r) => `<tr><td><b>${esc(r.Nom)}</b> ${esc(r.Prenom)} <span class="muted">${esc(r.Matricule)}</span></td><td>${esc(r.Type)}${r.Remunere ? '' : ' <span class="badge err">non payé</span>'}</td>
       <td>${fmtDate(r.DateDebut)}</td><td>${fmtDate(r.DateFin)}</td><td class="n">${esc(String(r.NombreJours).replace('.', ','))}</td>
       <td><span class="badge ${STATUT_CLS[r.Statut] || ''}">${esc(STATUT_LABEL[r.Statut] || r.Statut)}</span></td>
-      <td class="n">${can('paie') && r.Statut === 'DEMANDE' ? `<button class="s p" data-ap="${r.Id}">Approuver</button> <button class="s d" data-rf="${r.Id}">Refuser</button> ` : ''}${can('paie') && r.Statut === 'APPROUVE' ? `<button class="s d" data-rf="${r.Id}">Annuler</button> ` : ''}${can('write') && r.Statut === 'DEMANDE' ? `<button class="s" data-md="${r.Id}">Modifier</button> ` : ''}${can('write') && (r.Statut === 'DEMANDE' || r.Statut === 'REFUSE') ? `<button class="s d" data-sp="${r.Id}">Supprimer</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Aucune demande pour ces critères.</td></tr>'}</tbody></table></div>`;
+      <td class="n">${can('paie') && r.Statut === 'DEMANDE' ? `<button class="s p" data-ap="${r.Id}">Approuver</button> <button class="s d" data-rf="${r.Id}">Refuser</button> ` : ''}${can('paie') && r.Statut === 'APPROUVE' ? `<button class="s d" data-rf="${r.Id}">Annuler</button> ` : ''}${r.TypeCode === 'ANNUEL' && (r.Statut === 'APPROUVE' || r.Statut === 'PRIS') ? `<button class="s" data-alloc="${r.Id}">Allocation…</button> ` : ''}${can('write') && r.Statut === 'DEMANDE' ? `<button class="s" data-md="${r.Id}">Modifier</button> ` : ''}${can('write') && (r.Statut === 'DEMANDE' || r.Statut === 'REFUSE') ? `<button class="s d" data-sp="${r.Id}">Supprimer</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Aucune demande pour ces critères.</td></tr>'}</tbody></table></div>`;
   $('#cg_an').onchange = () => { state.congeAnnee = Number($('#cg_an').value) || state.congeAnnee; guard(tabDemandes)(); };
   $('#cg_st').onchange = () => { state.congeStatut = $('#cg_st').value; guard(tabDemandes)(); };
   if ($('#cg_add')) $('#cg_add').onclick = guard(() => openConge(null));
@@ -1304,6 +2161,7 @@ async function tabDemandes() {
   action('data-rf', async (id) => { await api('conge:statut', id, 'REFUSE'); toast('Demande refusée / annulée.'); });
   action('data-sp', async (id) => { if (await confirmBox('Supprimer cette demande ?', 'Supprimer', 'd')) { await api('conge:delete', id); toast('Supprimée.'); } });
   document.querySelectorAll('[data-md]').forEach((b) => { b.onclick = guard(() => openConge(rows.find((r) => r.Id === Number(b.dataset.md)))); });
+  document.querySelectorAll('[data-alloc]').forEach((b) => { b.onclick = guard(() => openAllocation(rows.find((r) => Number(r.Id) === Number(b.dataset.alloc)))); });
 }
 
 async function openConge(r) {
@@ -1365,10 +2223,11 @@ async function tabTypesConge() {
 
 // ───────────── Comptabilité ─────────────
 async function pageCompta() {
-  const tabs = [['ecritures', 'Écritures de paie'], ['reverser', 'À reverser'], ['virements', 'Ordre de virement'], ['comptes', 'Comptes et paramètres']];
+  const tabs = [['ecritures', 'Écritures de paie'], ['reverser', 'À reverser'], ['virements', 'Ordre de virement'], ['provision', 'Provision congés payés'], ['comptes', 'Comptes et paramètres']];
   $('#page').innerHTML = `<div class="tabs">${tabs.map(([id, t]) => `<button data-xtab="${id}" class="${state.comptaTab === id ? 'on' : ''}">${t}</button>`).join('')}</div><div id="tabc"></div>`;
   document.querySelectorAll('[data-xtab]').forEach((b) => { b.onclick = () => { state.comptaTab = b.dataset.xtab; pageCompta(); }; });
   if (state.comptaTab === 'comptes') return tabComptes();
+  if (state.comptaTab === 'provision') return tabProvision();
   const periode = await comptaBarre();
   if (state.comptaTab === 'reverser') return tabReverser(periode);
   if (state.comptaTab === 'virements') return tabVirements(periode);
@@ -1387,17 +2246,49 @@ async function comptaBarre() {
 async function tabEcritures(periode) {
   const body = $('#cbody');
   if (!periode) { body.innerHTML = '<p class="empty">Période non ouverte : calculez d\'abord la paie.</p>'; return; }
-  const e = await api('compta:ecritures', periode.Id);
+  const opts = { regroupe: state.comptaRegroupe === 'compte', cumul: state.comptaCumul === 'annee', analytique: !!state.comptaAnalytique };
+  const e = await api('compta:ecritures', periode.Id, opts);
   if (e.vide) { body.innerHTML = '<p class="empty">Aucun bulletin pour cette période : calculez d\'abord la paie.</p>'; return; }
-  if (can('export')) $('#cbtn').innerHTML = '<button id="cx">Exporter les écritures (CSV)</button>';
+  if (can('export')) $('#cbtn').innerHTML = '<button id="cx" class="p">Exporter les écritures (CSV)</button>';
+  const moisTxt = e.cumul ? `Cumul de janvier à ${MOIS[periode.Mois - 1].toLowerCase()} ${periode.Annee} (${e.nbMois} mois)` : `${MOIS[periode.Mois - 1]} ${periode.Annee}`;
   body.innerHTML = `${e.sansCompte.length ? `<div class="banner"><b>${e.sansCompte.length} rubrique(s) sans compte attribué</b> (compte par défaut utilisé) : ${e.sansCompte.map(esc).join(' ; ')}. Attribuez-leur un compte dans « Comptes et paramètres ».</div>` : ''}
-    <div class="bar"><span>Journal <b>${esc(e.journal)}</b> — Pièce <b>${esc(e.piece)}</b> — Date <b>${fmtDate(e.date)}</b></span><span class="sp"></span>
-    ${e.equilibre ? '<span class="badge ok">Écriture équilibrée</span>' : '<span class="badge err">Écriture NON équilibrée</span>'}${periode.Cloturee ? ' <span class="badge ok">Période clôturée</span>' : ' <span class="badge warn">Période ouverte</span>'}</div>
-    <div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th><th>Libellé</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
-    ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td class="muted">${esc(l.compteLibelle)}</td><td>${esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('')}
-    <tr class="tot"><td colspan="3">Total</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td></tr></tbody></table></div>
-    <p class="muted">Écriture globale de la paie du mois (OD). Les comptes sont des propositions SYSCOHADA à faire valider par votre comptable.</p>`;
-  if ($('#cx')) $('#cx').onclick = guard(async () => { const r = await api('compta:csv', periode.Id); if (r.saved) toast('Fichier CSV enregistré.'); });
+    <div class="bar">
+      <label class="inl">Présentation <select id="cgrp"><option value="rubrique">Détail par rubrique</option><option value="compte" ${opts.regroupe ? 'selected' : ''}>Regroupé par compte</option></select></label>
+      <label class="inl">Période <select id="ccum"><option value="mois">Le mois</option><option value="annee" ${opts.cumul ? 'selected' : ''}>Cumul depuis janvier</option></select></label>
+      <label class="inl"><input type="checkbox" id="cana" ${opts.analytique ? 'checked' : ''}> Ventiler les charges par service (analytique)</label>
+      <span class="sp"></span>${e.equilibre ? '<span class="badge ok">Écriture équilibrée</span>' : '<span class="badge err">Écriture NON équilibrée</span>'}${e.cumul ? '' : periode.Cloturee ? ' <span class="badge ok">Période clôturée</span>' : ' <span class="badge warn">Période ouverte</span>'}</div>
+    <p class="muted" style="margin:0 0 8px">${esc(moisTxt)} — Journal <b>${esc(e.journal)}</b> — Pièce <b>${esc(e.piece)}</b> — Date <b>${fmtDate(e.date)}</b>${e.regroupe ? ' — <b>une ligne par compte</b> (débit et crédit compensés)' : ''}</p>
+    <div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th>${e.analytique ? '<th>Section</th>' : ''}<th>${e.regroupe ? 'Rubriques regroupées' : 'Libellé'}</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
+    ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td class="muted">${esc(l.compteLibelle)}</td>${e.analytique ? `<td>${l.section ? `<span class="badge">${esc(l.section)}</span>` : (String(l.compte).startsWith('6') ? '<span class="muted">sans service</span>' : '')}</td>` : ''}<td>${e.regroupe ? `<span class="muted">${esc(l.libelles.join(' · '))}</span>` : esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('')}
+    <tr class="tot"><td colspan="${e.analytique ? 4 : 3}">Total</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td></tr></tbody></table></div>
+    <p class="muted">Écriture globale de la paie (OD). Les comptes sont des propositions SYSCOHADA à faire valider par votre comptable.</p>`;
+  $('#cgrp').onchange = () => { state.comptaRegroupe = $('#cgrp').value; guard(tabEcritures)(periode); };
+  $('#ccum').onchange = () => { state.comptaCumul = $('#ccum').value; guard(tabEcritures)(periode); };
+  $('#cana').onchange = () => { state.comptaAnalytique = $('#cana').checked; guard(tabEcritures)(periode); };
+  if ($('#cx')) $('#cx').onclick = guard(async () => { const r = await api('compta:csv', periode.Id, opts); if (r.saved) toast('Fichier CSV enregistré.'); });
+}
+
+/** Provision pour congés payés à une date (fin d'exercice) et son écriture. */
+async function tabProvision() {
+  if (!state.provDate) state.provDate = `${new Date().getFullYear()}-12-31`;
+  const p = await api('compta:provision', state.provDate);
+  $('#tabc').innerHTML = `<div class="bar"><h2>Provision pour congés payés</h2>
+      <label class="inl">au <input type="date" id="pvd" value="${esc(p.date)}"></label><span class="sp"></span>
+      ${can('export') ? '<button id="pvcsv" class="p">Exporter (CSV)</button>' : ''}</div>
+    <p class="muted" style="margin:0 0 8px">Pour chaque salarié : jours de congé restants × salaire moyen des 12 derniers mois / ${p.joursParMois * 12}. Charges patronales estimées au taux moyen de la paie des 12 derniers mois : <b>${String(p.tauxCharges).replace('.', ',')} %</b>.</p>
+    <div class="dcols2">
+      <section class="dcard"><div class="dch"><h3>Écriture proposée — pièce ${esc(p.ecriture.piece)}</h3></div>
+        <table class="mini"><thead><tr><th>Compte</th><th>Libellé</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
+        ${p.ecriture.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td>${esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune provision.</td></tr>'}
+        </tbody></table><p class="muted" style="margin:6px 0 0">Comptes modifiables dans « Comptes et paramètres ». À extourner à l'ouverture de l'exercice suivant.</p></section>
+      <section class="dcard"><div class="dch"><h3>Synthèse</h3></div>
+        <ul class="plain"><li>Salariés concernés : <b>${p.lignes.length}</b></li><li>Provision : <b>${fmt(p.total)}</b> FCFA</li><li>Charges patronales : <b>${fmt(p.charges)}</b> FCFA</li><li>Total : <b>${fmt(p.total + p.charges)}</b> FCFA</li></ul></section>
+    </div>
+    <div class="tw" style="margin-top:12px"><table><thead><tr><th>Matricule</th><th>Salarié</th><th class="n">Jours restants</th><th class="n">Salaire moyen</th><th class="n">Provision</th><th class="n">Charges</th></tr></thead><tbody>
+    ${p.lignes.map((l) => `<tr><td>${esc(l.matricule)}</td><td><b>${esc(l.nom)}</b></td><td class="n">${esc(String(l.jours).replace('.', ','))}</td><td class="n">${fmt(l.salaireMoyen)}</td><td class="n">${fmt(l.provision)}</td><td class="n">${fmt(l.charges)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Aucun solde de congés à cette date.</td></tr>'}
+    ${p.lignes.length ? `<tr class="tot"><td colspan="4">Total</td><td class="n">${fmt(p.total)}</td><td class="n">${fmt(p.charges)}</td></tr>` : ''}</tbody></table></div>`;
+  $('#pvd').onchange = () => { state.provDate = $('#pvd').value; guard(tabProvision)(); };
+  if ($('#pvcsv')) $('#pvcsv').onclick = guard(async () => { const r = await api('compta:provisionExport', p.date); if (r.saved) toast('Fichier CSV enregistré.'); });
 }
 
 async function tabReverser(periode) {
@@ -1464,6 +2355,8 @@ async function tabComptes() {
 const RAP_TABS = [
   ['journal', 'Journal de paie'],
   ['annuel', 'Récapitulatif annuel'],
+  ['rubriques', 'Par rubrique'],
+  ['ecarts', 'Comparaison M-1'],
   ['cotisations', 'IPRES / CSS / IPM'],
   ['impots', 'IR / TRIMF / CFCE'],
   ['historique', 'Historique employé'],
@@ -1501,7 +2394,7 @@ const DECL_AIDE = {
   decl_cfce: 'Contribution à la charge de l\'employeur, calculée sur la masse salariale soumise.',
   decl_ipres_css: 'Cotisations salariales et patronales IPRES (régime général et cadres) et cotisations patronales CSS (prestations familiales, accidents du travail).',
   decl_ipm: 'Cotisations salariales et patronales à l\'institut de prévoyance maladie.',
-  decl_1024: 'État récapitulatif annuel des salaires versés : choisissez l\'exercice. La mise en forme officielle de la DGID est à vérifier avant dépôt.',
+  decl_1024: 'État récapitulatif annuel (DGID) : choisissez l\'exercice. Les montants viennent des bulletins ; saisissez les dates de versement, les numéros de quittance et, s\'il y a lieu, l\'ajustement et les commissions avec « Versements et quittances ».',
 };
 const declPayload = (tab) => (tab === 'decl_1024' ? { annee: state.declAnnee, moisDebut: 1, moisFin: 12 } : { annee: state.declAnnee, moisDebut: state.declDebut, moisFin: state.declFin });
 
@@ -1515,6 +2408,7 @@ async function pageDeclarations() {
       <input id="da" type="number" value="${state.declAnnee}" min="2000" max="2100" title="Année">
       ${annuel ? '' : `<label class="muted">de</label><select id="dm1" title="Mois de début">${moisOpts(state.declDebut)}</select><label class="muted">à</label><select id="dm2" title="Mois de fin">${moisOpts(state.declFin)}</select>`}
       <span class="sp"></span>
+      ${annuel && can('paie') ? '<button id="d_vers">Versements et quittances…</button>' : ''}
       ${can('export') ? '<button id="d_csv">Exporter CSV</button><button class="p" id="d_pdf">Exporter PDF</button>' : ''}
     </div>
     <p class="muted" style="margin:4px 0 8px">${esc(DECL_AIDE[tab])}</p>
@@ -1527,8 +2421,15 @@ async function pageDeclarations() {
     const kpis = rep.kpis && rep.kpis.length ? `<div class="kpis">${rep.kpis.map((k) => `<div class="kpi ${esc(k.tone || '')}"><div class="kl">${esc(k.label)}</div><div class="kv">${esc(k.value)}</div></div>`).join('')}</div>` : '';
     const sec = rep.secondaryTable && rep.secondaryTable.rows && rep.secondaryTable.rows.length
       ? `<h3 class="rap-sec">${esc(rep.secondaryTable.title)}</h3>${renderRapTable(rep.secondaryTable.columns, rep.secondaryTable.rows, rep.secondaryTable.totals, '', 'none')}` : '';
-    $('#d_body').innerHTML = `<div class="bar" style="margin-bottom:8px"><h2>${esc(rep.title)}</h2></div><p class="rap-sub">${esc(rep.subtitle)}</p>${kpis}${renderRapTable(rep.columns, rep.rows, rep.totals, rep.emptyMessage)}${sec}`;
+    const info = rep.infoBlock && rep.infoBlock.length ? `<div class="info1024">${rep.infoBlock.map((i) => `<div><span>${esc(i.label)}</span><b>${esc(i.value)}</b></div>`).join('')}</div>` : '';
+    const first = rep.firstTable && rep.firstTable.rows && rep.firstTable.rows.length
+      ? `<h3 class="rap-sec">${esc(rep.firstTable.title)}</h3>${renderRapTable(rep.firstTable.columns, rep.firstTable.rows, rep.firstTable.totals, '', 'none')}` : '';
+    const ctl = rep.controle && (rep.controle.ir || rep.controle.trimf || rep.controle.cfce)
+      ? `<div class="banner">Les totaux par salarié et les totaux mensuels diffèrent (IR ${fmt(rep.controle.ir)}, TRIMF ${fmt(rep.controle.trimf)}, CFCE ${fmt(rep.controle.cfce)}). Vérifiez les bulletins.</div>` : '';
+    const main = rep.mainTitle && rep.rows.length ? `<h3 class="rap-sec">${esc(rep.mainTitle)}</h3>` : '';
+    $('#d_body').innerHTML = `<div class="bar" style="margin-bottom:8px"><h2>${esc(rep.title)}</h2></div><p class="rap-sub">${esc(rep.subtitle)}</p>${ctl}${info || kpis}${first}${main}${renderRapTable(rep.columns, rep.rows, rep.totals, rep.emptyMessage)}${sec}`;
   });
+  if ($('#d_vers')) $('#d_vers').onclick = guard(() => openVersements1024(state.declAnnee, refresh));
   $('#da').onchange = () => { state.declAnnee = Number($('#da').value) || state.declAnnee; refresh(); };
   if ($('#dm1')) $('#dm1').onchange = () => { state.declDebut = Number($('#dm1').value); if (state.declFin < state.declDebut) { state.declFin = state.declDebut; $('#dm2').value = state.declFin; } refresh(); };
   if ($('#dm2')) $('#dm2').onchange = () => { state.declFin = Number($('#dm2').value); if (state.declDebut > state.declFin) { state.declDebut = state.declFin; $('#dm1').value = state.declDebut; } refresh(); };
@@ -1538,13 +2439,45 @@ async function pageDeclarations() {
   await refresh();
 }
 
+/** État 1024 : dates de versement, quittances, observations, ajustement et commissions de l'exercice. */
+async function openVersements1024(annee, apres) {
+  const d = await api('decl:1024', annee);
+  const aj = (m) => m.Mois === 13;
+  const ligne = (m) => `<tr data-m="${m.Mois}"><td><b>${esc(m.MoisLib)}</b></td>
+    <td class="n">${aj(m) ? `<input class="v_ir" type="number" step="1" value="${m.IR || ''}" style="width:96px">` : fmt(m.IR)}</td>
+    <td class="n">${aj(m) ? `<input class="v_tr" type="number" step="1" value="${m.TRIMF || ''}" style="width:76px">` : fmt(m.TRIMF)}</td>
+    <td class="n">${aj(m) ? `<input class="v_cf" type="number" step="1" value="${m.CFCE || ''}" style="width:88px">` : fmt(m.CFCE)}</td>
+    <td><input class="v_dt" type="date" style="width:140px" value="${esc(m.DateVersement || '')}"></td>
+    <td><input class="v_q" type="text" maxlength="40" value="${esc(m.Quittance || '')}" style="width:96px"></td>
+    <td><input class="v_o" type="text" maxlength="200" value="${esc(m.Observations || '')}" style="width:110px"></td></tr>`;
+  openModal({
+    title: `État 1024 — versements ${annee}`, wide: true,
+    body: `<p class="muted" style="margin-top:0">IR, TRIMF et CFCE viennent des bulletins calculés. Saisissez la date de chaque versement et le numéro de la quittance de la DGID. La ligne « Ajustement » sert à déclarer une régularisation.</p>
+      <div class="tw v1024" style="max-height:none"><table><thead><tr><th>Mois</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">CFCE</th><th>Date du versement</th><th>N° de quittance</th><th>Observations</th></tr></thead>
+      <tbody>${d.mois.map(ligne).join('')}</tbody></table></div>
+      <div class="grid two" style="margin-top:12px">${inp('Commissions, honoraires et redevances versés (art. 185 CGI), FCFA', 'v_comm', d.commissions || '', 'number', 'min="0" step="1"')}</div>`,
+    buttons: [{ label: 'Annuler', onClick: () => true }, {
+      label: 'Enregistrer', cls: 'p', onClick: async () => {
+        const root = document.querySelector('.dlg');
+        const mois = [...root.querySelectorAll('tr[data-m]')].map((tr) => ({
+          Mois: Number(tr.dataset.m), DateVersement: tr.querySelector('.v_dt').value, Quittance: tr.querySelector('.v_q').value, Observations: tr.querySelector('.v_o').value,
+          IR: tr.querySelector('.v_ir') ? tr.querySelector('.v_ir').value : null, TRIMF: tr.querySelector('.v_tr') ? tr.querySelector('.v_tr').value : null, CFCE: tr.querySelector('.v_cf') ? tr.querySelector('.v_cf').value : null,
+        }));
+        await api('decl:1024Save', annee, { mois, commissions: root.querySelector('[name=v_comm]').value });
+        toast('Versements enregistrés.'); if (apres) apres(); return true;
+      },
+    }],
+  });
+}
+
 function rapFiltersPayload(tab) {
   const base = { employeId: state.rapEmp || null, categorie: state.rapCat || null };
   if (tab === 'journal') return { ...base, annee: state.rapAnnee, mois: state.rapMois };
   if (tab === 'annuel') return { ...base, annee: state.rapAnnee, moisDebut: state.rapAnnDebut, moisFin: state.rapAnnFin, vue: state.rapAnnuelVue };
   if (tab === 'historique') return { ...base, annee: state.rapAnnee, moisDebut: state.rapAnnDebut, moisFin: state.rapAnnFin };
   if (tab === 'cotisations') return { ...base, annee: state.rapAnnee, moisDebut: state.rapPerDebut, moisFin: state.rapPerFin, organisme: state.rapOrg };
-  if (tab === 'impots') return { ...base, annee: state.rapAnnee, moisDebut: state.rapPerDebut, moisFin: state.rapPerFin };
+  if (tab === 'impots' || tab === 'rubriques') return { ...base, annee: state.rapAnnee, moisDebut: state.rapPerDebut, moisFin: state.rapPerFin };
+  if (tab === 'ecarts') return { ...base, annee: state.rapAnnee, mois: state.rapMois, seuil: state.rapSeuil == null ? 5 : state.rapSeuil, vue: state.rapEcartVue || 'ecarts' };
   if (tab === 'employes') return { ...base, actif: state.rapActif };
   if (tab === 'conges') return { ...base, dateDebut: state.rapDateDebut, dateFin: state.rapDateFin, statut: state.rapCongeStatut || null, vue: state.rapCongeVue };
   if (tab === 'prets') return { ...base, vue: state.rapPretVue, etatPret: state.rapPretEtat };
@@ -1562,12 +2495,16 @@ async function pageRapports() {
   let spec = '';
   if (tab === 'journal') {
     spec = `<select id="rm" title="Mois">${moisOpts(state.rapMois)}</select>${anneeInp}`;
+  } else if (tab === 'ecarts') {
+    spec = `<select id="rm" title="Mois comparé au mois précédent">${moisOpts(state.rapMois)}</select>${anneeInp}`
+      + `<label class="muted">écart à partir de</label><input id="rsl" type="number" min="0" step="1" value="${state.rapSeuil == null ? 5 : state.rapSeuil}" style="width:64px" title="Variation du net signalée (%)"><span class="muted">%</span>`
+      + `<select id="rev" title="Agents affichés"><option value="ecarts" ${state.rapEcartVue !== 'tous' ? 'selected' : ''}>Agents à vérifier</option><option value="tous" ${state.rapEcartVue === 'tous' ? 'selected' : ''}>Tous les agents</option></select>`;
   } else if (tab === 'annuel' || tab === 'historique') {
     spec = `${anneeInp}<label class="muted">de</label><select id="rm1" title="Mois de début">${moisOpts(state.rapAnnDebut)}</select><label class="muted">à</label><select id="rm2" title="Mois de fin">${moisOpts(state.rapAnnFin)}</select>`;
     if (tab === 'annuel') {
       spec += `<select id="rv" title="Regroupement"><option value="mois" ${state.rapAnnuelVue === 'mois' ? 'selected' : ''}>Par mois</option><option value="employe" ${state.rapAnnuelVue === 'employe' ? 'selected' : ''}>Par employé</option></select>`;
     }
-  } else if (tab === 'cotisations' || tab === 'impots') {
+  } else if (tab === 'cotisations' || tab === 'impots' || tab === 'rubriques') {
     spec = `${anneeInp}<label class="muted">de</label><select id="rm1" title="Mois de début">${moisOpts(state.rapPerDebut)}</select><label class="muted">à</label><select id="rm2" title="Mois de fin">${moisOpts(state.rapPerFin)}</select>`;
     if (tab === 'cotisations') {
       spec += `<select id="ro" title="Organisme">${[['TOUS', 'Tous organismes'], ['IPRES', 'IPRES'], ['CSS', 'CSS'], ['IPM', 'IPM']].map(([v, l]) => `<option value="${v}" ${state.rapOrg === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
@@ -1629,6 +2566,8 @@ async function pageRapports() {
     refresh();
   };
   if ($('#rv')) $('#rv').onchange = () => { state.rapAnnuelVue = $('#rv').value; refresh(); };
+  if ($('#rsl')) $('#rsl').onchange = () => { state.rapSeuil = Math.max(0, Number($('#rsl').value) || 0); refresh(); };
+  if ($('#rev')) $('#rev').onchange = () => { state.rapEcartVue = $('#rev').value; refresh(); };
   if ($('#ro')) $('#ro').onchange = () => { state.rapOrg = $('#ro').value; refresh(); };
   if ($('#rpv')) $('#rpv').onchange = () => { state.rapPretVue = $('#rpv').value; refresh(); };
   if ($('#rpe')) $('#rpe').onchange = () => { state.rapPretEtat = $('#rpe').value; refresh(); };
@@ -1659,9 +2598,48 @@ async function pageRapports() {
   try {
     state.info = await api('app:info');
     const st = await api('auth:status');
-    if (st.user) { state.user = st.user; if (st.user.mustChange) showForcedChange(); else showApp(); } else showLogin(st.needsAdmin);
+    if (st.user) { state.user = st.user; suiteConnexion(); } else showLogin(st.needsAdmin);
   } catch (e) {
     $('#root').innerHTML = `<div class="login solo"><div class="card"><h1>PaieGestion</h1><p>Impossible de démarrer.</p><div class="msg">${esc(e.message)}</div><div class="row"><button id="cfg" class="p">Configuration SQL Server</button></div></div></div>`;
     $('#cfg').onclick = () => window.paie.call('app:openSetup');
   }
 })();
+
+
+// ───────────── Fin d'année : assistant (src/main/finAnnee.js) ─────────────
+const FA_STATUT = { ok: ['Terminé', 'ok'], afaire: ['À faire', 'err'], attention: ['À vérifier', 'warn'], info: ['Conseil', 'info'] };
+async function pageFinAnnee() {
+  const now = new Date();
+  if (!state.faAnnee) state.faAnnee = now.getMonth() <= 2 ? now.getFullYear() - 1 : now.getFullYear();
+  const b = await api('annee:bilan', state.faAnnee);
+  const annees = []; for (let a = now.getFullYear() + 1; a >= now.getFullYear() - 4; a--) annees.push(a);
+  const pages = new Set(visiblePages().map((p) => p.id));
+  $('#page').innerHTML = `<div class="bar"><h2>Fin d'année</h2>
+      <span class="sp"></span><label class="inl">Exercice <select id="fa_a">${annees.map((a) => `<option ${a === b.annee ? 'selected' : ''}>${a}</option>`).join('')}</select></label></div>
+    <p class="muted" style="margin-top:-6px">Ce qu'il reste à faire pour terminer l'exercice et ouvrir janvier. L'assistant ne modifie rien : chaque ligne mène à la page où l'on agit.</p>
+    <div class="banner ${b.termine ? 'ok' : 'err'}">${b.termine ? `${icon('check', 16)} Exercice ${b.annee} terminé${b.attention ? ` — ${b.attention} point(s) à vérifier` : ''}.` : `${icon('alert', 16)} ${b.afaire} étape(s) à terminer avant d'ouvrir janvier ${b.annee + 1}${b.attention ? `, ${b.attention} point(s) à vérifier` : ''}.`}</div>
+    <ol class="fa">${b.etapes.map((e) => `<li class="fa-${FA_STATUT[e.statut][1]}"><div class="fa-t"><b>${esc(e.titre)}</b><span class="badge ${FA_STATUT[e.statut][1]}">${FA_STATUT[e.statut][0]}</span><span class="sp"></span>
+        ${e.page && pages.has(e.page) && e.statut !== 'ok' ? `<button class="s" data-fago="${e.page}">Ouvrir ${esc((PAGES.find((p) => p.id === e.page) || {}).t || '')} ${icon('arrow', 14)}</button>` : ''}</div>
+      <p>${esc(e.message)}</p>${(e.details || []).length ? `<ul>${e.details.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</ol>`;
+  $('#fa_a').onchange = guard(async () => { state.faAnnee = Number($('#fa_a').value); await pageFinAnnee(); });
+  document.querySelectorAll('[data-fago]').forEach((x) => { x.onclick = () => go(x.dataset.fago); });
+}
+
+// ───────────── Aide intégrée (renderer/aide.js) ─────────────
+function pageAide() {
+  const fiches = typeof AIDE !== 'undefined' ? AIDE : [];
+  const cible = state.aideFiche; state.aideFiche = null;
+  $('#page').innerHTML = `<div class="bar"><h2>Aide</h2><span class="sp"></span><input id="aide_q" type="search" placeholder="Rechercher (ex. : clôture, 1024, sauvegarde)" style="min-width:300px;max-width:none"></div>
+    <p class="muted" style="margin-top:-6px">Fiches pratiques. Le bouton ${icon('help', 14)} en haut de chaque page ouvre directement la fiche de cette page.</p>
+    <div class="aide"><nav class="aide-som">${fiches.map((f) => `<a href="#" data-af="${f.id}">${esc(f.titre)}</a>`).join('')}</nav>
+      <div class="aide-fiches">${fiches.map((f) => `<section class="dcard aide-f" id="aide-${f.id}"><h2>${esc(f.titre)}</h2>${f.html}</section>`).join('')}
+      <p class="empty" id="aide_vide" hidden>Aucune fiche ne contient ce mot.</p></div></div>`;
+  const sans = (t) => String(t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  $('#aide_q').oninput = () => {
+    const q = sans($('#aide_q').value.trim()); let n = 0;
+    fiches.forEach((f) => { const el = $(`#aide-${f.id}`); const vu = !q || sans(el.textContent).includes(q); el.hidden = !vu; if (vu) n++; });
+    $('#aide_vide').hidden = n > 0;
+  };
+  document.querySelectorAll('[data-af]').forEach((a) => { a.onclick = (ev) => { ev.preventDefault(); const el = $(`#aide-${a.dataset.af}`); el.hidden = false; el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
+  if (cible && $(`#aide-${cible}`)) { const el = $(`#aide-${cible}`); el.classList.add('vise'); setTimeout(() => el.scrollIntoView({ block: 'start' }), 0); }
+}

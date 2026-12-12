@@ -45,6 +45,10 @@ function bulletinHtml(b, per, ent) {
     <tr class="sub"><td colspan="2">Total charges patronales</td><td class="n">${fmt(b.TotalCotisPatronales)}</td></tr>
     <tr class="sub"><td colspan="2">Coût total employeur</td><td class="n">${fmt(b.CoutEmployeur)}</td></tr></tbody>
   </table>
+  ${b.cumuls ? `<table class="pat cum">
+    <thead><tr><th>Cumuls ${esc(per.Annee)} (janvier à ${esc(MOIS[per.Mois - 1])}${b.cumuls.reprise ? ', reprise comprise' : ''})</th><th class="n">Brut</th><th class="n">Brut imposable</th><th class="n">Cotisations</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Net payé</th></tr></thead>
+    <tbody><tr><td>${esc(b.cumuls.mois)} mois</td><td class="n">${fmt(b.cumuls.Brut)}</td><td class="n">${fmt(b.cumuls.BaseImposable)}</td><td class="n">${fmt(b.cumuls.TotalCotisSalariales)}</td><td class="n">${fmt(b.cumuls.ImpotRevenu)}</td><td class="n">${fmt(b.cumuls.TRIMF)}</td><td class="n">${fmt(b.cumuls.Net)}</td></tr></tbody>
+  </table>` : ''}
   ${b.conge ? `<table class="pat"><tbody><tr class="sub"><td>Congés payés : acquis ${esc(String(b.conge.acquis).replace('.', ','))} j — pris ${esc(String(b.conge.pris).replace('.', ','))} j</td><td class="n">Solde : ${esc(String(b.conge.solde).replace('.', ','))} j</td></tr></tbody></table>` : ''}
   <footer>Bulletin à conserver sans limitation de durée. Montants en francs CFA (FCFA).</footer>
 </section>`;
@@ -64,6 +68,7 @@ function bulletinsDocument(data) {
   .lignes td, .pat td { padding: 4px 6px; border-bottom: 1px solid #ddd; } .n { text-align: right; white-space: nowrap; }
   tr.sub td { font-weight: bold; background: #EEF3F1; border-top: 1px solid #999; }
   .net td { background: #087F5B; color: #fff; font-size: 14px; font-weight: bold; padding: 9px 10px; }
+  .cum th.n { text-align: right; }
   .pat th { text-align: left; background: #EEF3F1; padding: 4px 6px; font-size: 10px; border: 1px solid #ccc; } .pat { font-size: 10px; }
   footer { margin-top: 14px; font-size: 9px; color: #555; text-align: center; }
   </style></head><body>${pages}</body></html>`;

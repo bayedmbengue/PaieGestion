@@ -64,4 +64,47 @@ function regrouperReversements(rows) {
   });
 }
 
-module.exports = { buildEcritures, regrouperReversements, ORGANISMES };
+/**
+ * Regroupement par compte : une ligne par compte, débit et crédit compensés (solde au débit ou au crédit).
+ * « libelles » garde le détail des libellés regroupés.
+ */
+function regrouperParCompte(lignes, plan = {}) {
+  const acc = new Map();
+  for (const l of lignes) {
+    const cle = l.section ? `${l.compte}|${l.section}` : l.compte;   // analytique : un compte par section
+    const e = acc.get(cle) || { compte: l.compte, section: l.section || '', compteLibelle: l.compteLibelle || plan[l.compte] || '', debit: 0, credit: 0, libelles: [] };
+    e.debit = r2(e.debit + Number(l.debit || 0)); e.credit = r2(e.credit + Number(l.credit || 0));
+    if (!e.libelles.includes(l.libelle)) e.libelles.push(l.libelle);
+    acc.set(cle, e);
+  }
+  const out = [...acc.values()].map((e) => {
+    const solde = r2(e.debit - e.credit);
+    return { compte: e.compte, section: e.section, compteLibelle: e.compteLibelle, libelle: e.compteLibelle || e.libelles[0] || e.compte, libelles: e.libelles,
+      debit: solde > 0 ? solde : 0, credit: solde < 0 ? -solde : 0 };
+  }).filter((e) => e.debit || e.credit)
+    .sort((a, b) => (b.debit > 0) - (a.debit > 0) || a.compte.localeCompare(b.compte));
+  const totalDebit = r2(out.reduce((s, l) => s + l.debit, 0));
+  const totalCredit = r2(out.reduce((s, l) => s + l.credit, 0));
+  return { lignes: out, totalDebit, totalCredit, equilibre: Math.abs(totalDebit - totalCredit) < 0.005 };
+}
+
+/** Additionne les écritures de plusieurs mois (même clé compte + libellé). */
+function cumulerEcritures(liste) {
+  const acc = new Map();
+  const sansCompte = new Set();
+  for (const e of liste) {
+    for (const l of e.lignes) {
+      const k = `${l.compte}|${l.libelle}|${l.section || ''}`;
+      const x = acc.get(k) || { ...l, debit: 0, credit: 0 };
+      x.debit = r2(x.debit + l.debit); x.credit = r2(x.credit + l.credit);
+      acc.set(k, x);
+    }
+    (e.sansCompte || []).forEach((x) => sansCompte.add(x));
+  }
+  const lignes = [...acc.values()].sort((a, b) => (b.debit > 0) - (a.debit > 0) || a.compte.localeCompare(b.compte) || a.libelle.localeCompare(b.libelle));
+  const totalDebit = r2(lignes.reduce((s, l) => s + l.debit, 0));
+  const totalCredit = r2(lignes.reduce((s, l) => s + l.credit, 0));
+  return { lignes, totalDebit, totalCredit, equilibre: Math.abs(totalDebit - totalCredit) < 0.005, sansCompte: [...sansCompte] };
+}
+
+module.exports = { buildEcritures, regrouperReversements, regrouperParCompte, cumulerEcritures, ORGANISMES };

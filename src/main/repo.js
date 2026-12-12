@@ -3,6 +3,9 @@ const calc = require('./calc');
 const { hashPassword, verifyPassword, validatePassword } = require('./auth');
 const { calcPartsTrimf } = require('./parts');
 const conges = require('./conges');
+const convention = require('./convention');
+const treizieme = require('./treizieme');
+const prets = require('./prets');
 const compta = require('./compta');
 const rubriques = require('./rubriques');
 
@@ -35,6 +38,41 @@ const listEmployes = (db) => db.query(`
                WHERE c.EmployeId = e.Id AND c.EstActif = 1 ORDER BY c.DateDebut DESC) k
   WHERE e.Actif = 1 ORDER BY e.Nom, e.Prenom`);
 
+// ───────── Prime d'ancienneté calculée par la convention : elle ne se saisit plus à la main
+const MSG_PRIME_AUTO = "La prime d'ancienneté est calculée automatiquement selon la convention collective (Paramètres > Convention collective) : elle ne se saisit pas. Vérifiez la catégorie et la date d'ancienneté de l'employé.";
+/** Vrai si l'entreprise a choisi une convention avec calcul automatique de la prime d'ancienneté. */
+async function primeAncAuto(q) {
+  try { const e = (await q('SELECT ConventionCode, PrimeAncienneteAuto FROM paie.Entreprise WHERE Id = 1'))[0]; return !!(e && e.ConventionCode && e.PrimeAncienneteAuto); } catch (err) { return false; }
+}
+/** Vrai si la rubrique `rid` est la prime d'ancienneté et que la convention la calcule. */
+async function estPrimeAncAuto(q, rid) {
+  try {
+    const r = (await q("SELECT Code FROM paie.Rubrique WHERE Id = @r AND Code = N'PRIME_ANC'", { r: Number(rid) }))[0];
+    return !!(r && r.Code === 'PRIME_ANC') && (await primeAncAuto(q));
+  } catch (err) { return false; }
+}
+/** Aperçu de la prime d'ancienneté du mois en cours pour la fiche employé (null si le calcul n'est pas automatique). */
+async function apercuPrimeAnc(db, e, categorie) {
+  try {
+    const q = (t, x) => db.query(t, x);
+    const auj = new Date().toISOString().slice(0, 10);
+    const c = await convention.enVigueur(q, auj);
+    if (!c.convention || !c.primeAncienneteAuto || !c.regles.ANCIENNETE) return null;
+    const depuis = e.DateAnciennete || e.DateEmbauche;
+    const annees = convention.anneesCompletes(depuis, auj);
+    const taux = convention.tauxAnciennete(c.regles.ANCIENNETE, annees);
+    const cat = String(categorie || '').toUpperCase();
+    if (c.regles.ANCIENNETE.base === 'SALAIRE_BASE') {
+      const base = Number(e.SalaireBaseContrat) || 0;
+      return { convention: c.convention.Libelle, depuis, annees, taux, categorie: cat, base, baseSalaire: true, montant: Math.round(base * taux / 100) };
+    }
+    const g = await convention.grille(q, c.convention.Id, auj);
+    let base = g.get(cat) || 0;
+    if (!base && cat) base = Number(((await db.query('SELECT SalaireMinimum FROM paie.Categorie WHERE Code = @c', { c: cat }))[0] || {}).SalaireMinimum) || 0;
+    return { convention: c.convention.Libelle, depuis, annees, taux, categorie: cat, base, montant: Math.round(base * taux / 100) };
+  } catch (err) { return null; }
+}
+
 async function getEmploye(db, id) {
   const e = (await db.query(`
     SELECT e.*, d.Libelle AS Departement, p.Libelle AS Poste
@@ -53,7 +91,8 @@ async function getEmploye(db, id) {
   const contrats = await db.query(`SELECT c.Id, c.TypeContrat, c.DateDebut, c.DateFin, c.SalaireBase, c.Categorie, c.Echelon, c.Motif, c.DateSaisie, u.NomComplet AS SaisiPar
     FROM paie.Contrat c LEFT JOIN paie.Utilisateur u ON u.Id = c.UtilisateurId
     WHERE c.EmployeId = @id AND c.EstActif = 1 ORDER BY c.DateDebut DESC, c.Id DESC`, { id });
-  return { ...e, TypeContrat: k.TypeContrat || 'CDI', SalaireBase: k.SalaireBase || 0, Categorie: k.Categorie || '', Echelon: k.Echelon || '', primes, contrats };
+  const primeAnciennete = await apercuPrimeAnc(db, { ...e, SalaireBaseContrat: k.SalaireBase }, k.Categorie);
+  return { ...e, TypeContrat: k.TypeContrat || 'CDI', SalaireBase: k.SalaireBase || 0, Categorie: k.Categorie || '', Echelon: k.Echelon || '', primes, contrats, primeAnciennete };
 }
 
 async function lookupId(run, table, libelle) {
@@ -108,6 +147,7 @@ async function saveEmploye(db, d, user) {
   if (!matricule || !nom || !prenom) throw new Error('Matricule, nom et prénom sont obligatoires.');
   const embauche = isoDate(d.DateEmbauche);
   if (!embauche) throw new Error("La date d'embauche est obligatoire.");
+  if (isoDate(d.DateAnciennete) && isoDate(d.DateAnciennete) > embauche) throw new Error("La date d'ancienneté ne peut pas être postérieure à la date d'embauche (elle sert à reprendre une ancienneté acquise avant).");
   const salaire = num(d.SalaireBase);
   if (salaire <= 0) throw new Error('Le salaire de base doit être supérieur à 0.');
   const parts = num(d.NombreParts, 1);
@@ -125,21 +165,31 @@ async function saveEmploye(db, d, user) {
         Sit: sit, Conj: sit === 'M' && d.ConjointTravaille ? 1 : 0, Enf: Math.max(0, Math.min(20, Math.trunc(num(d.NombreEnfants)))), Parts: parts, Cadre: d.EstCadre ? 1 : 0,
         Ipres: str(d.NumeroIPRES, 30), Css: str(d.NumeroCSS, 30), Mode: mode, Banque: str(d.Banque, 100), Compte: str(d.NumeroCompte, 40),
         Dep: await lookupId(run, 'Departement', d.Departement), Poste: await lookupId(run, 'Poste', d.Poste),
-        Emb: embauche, Sortie: isoDate(d.DateSortie),
+        Emb: embauche, Sortie: isoDate(d.DateSortie), Anc: isoDate(d.DateAnciennete) || null,
+        // état 1024 : champs absents (import ancien format…) = valeur actuelle conservée
+        NatSet: d.Nationalite === undefined ? 0 : 1, Nat: str(d.Nationalite, 50),
+        PieceSet: d.TypePiece === undefined ? 0 : 1, Piece: str(d.TypePiece, 40),
+        EssaiSet: d.FinEssai === undefined ? 0 : 1, Essai: d.FinEssai ? isoDate(d.FinEssai) : null,
+        EchSet: d.EcheanceContrat === undefined ? 0 : 1, Ech: d.EcheanceContrat ? isoDate(d.EcheanceContrat) : null,
+        EpSet: d.NombreEpouses === undefined ? 0 : 1, Ep: d.NombreEpouses === undefined || d.NombreEpouses === null || String(d.NombreEpouses).trim() === '' ? null : Math.max(0, Math.min(4, Math.trunc(num(d.NombreEpouses)))),
       };
       let id = d.Id ? Number(d.Id) : null;
       if (id) {
         await run(`UPDATE paie.Employe SET Matricule=@Matricule, Nom=@Nom, Prenom=@Prenom, Sexe=@Sexe, DateNaissance=@DateNaissance,
           NumeroCNI=@CNI, Telephone=@Tel, Adresse=@Adr, SituationFamiliale=@Sit, ConjointTravaille=@Conj, NombreEnfants=@Enf, NombreParts=@Parts, EstCadre=@Cadre,
           NumeroIPRES=@Ipres, NumeroCSS=@Css, ModePaiement=@Mode, Banque=@Banque, NumeroCompte=@Compte,
-          DepartementId=@Dep, PosteId=@Poste, DateEmbauche=@Emb, DateSortie=@Sortie WHERE Id=@Id`, { ...p, Id: id });
+          DepartementId=@Dep, PosteId=@Poste, DateEmbauche=@Emb, DateSortie=@Sortie, DateAnciennete=@Anc,
+          Nationalite = CASE WHEN @NatSet = 1 THEN @Nat ELSE Nationalite END, TypePiece = CASE WHEN @PieceSet = 1 THEN @Piece ELSE TypePiece END,
+          NombreEpouses = CASE WHEN @EpSet = 1 THEN @Ep ELSE NombreEpouses END,
+          FinEssai = CASE WHEN @EssaiSet = 1 THEN CAST(@Essai AS DATE) ELSE FinEssai END,
+          EcheanceContrat = CASE WHEN @EchSet = 1 THEN CAST(@Ech AS DATE) ELSE EcheanceContrat END WHERE Id=@Id`, { ...p, Id: id });
       } else {
         id = (await run(`INSERT INTO paie.Employe (Matricule, Nom, Prenom, Sexe, DateNaissance, NumeroCNI, Telephone, Adresse,
           SituationFamiliale, ConjointTravaille, NombreEnfants, NombreParts, EstCadre, NumeroIPRES, NumeroCSS, ModePaiement, Banque, NumeroCompte,
-          DepartementId, PosteId, DateEmbauche, DateSortie)
+          DepartementId, PosteId, DateEmbauche, DateSortie, DateAnciennete, Nationalite, TypePiece, NombreEpouses, FinEssai, EcheanceContrat)
           OUTPUT INSERTED.Id
           VALUES (@Matricule, @Nom, @Prenom, @Sexe, @DateNaissance, @CNI, @Tel, @Adr, @Sit, @Conj, @Enf, @Parts, @Cadre, @Ipres, @Css,
-                  @Mode, @Banque, @Compte, @Dep, @Poste, @Emb, @Sortie)`, p))[0].Id;
+                  @Mode, @Banque, @Compte, @Dep, @Poste, @Emb, @Sortie, @Anc, @NatIns, @Piece, @Ep, CAST(@Essai AS DATE), CAST(@Ech AS DATE))`, { ...p, NatIns: p.Nat || 'Sénégalaise' }))[0].Id;
       }
       // Contrat actif : mis à jour sur place, ou créé
       // Catégorie et classe professionnelle (codes définis dans Paramètres) ; avertissement si le salaire est sous le minimum de la catégorie
@@ -163,6 +213,7 @@ async function saveEmploye(db, d, user) {
         for (const pr of d.primes) {
           const rid = Number(pr.RubriqueId);
           if (!rid) continue;
+          if (!pr.Id && (await estPrimeAncAuto(run, rid))) throw new Error(MSG_PRIME_AUTO);
           const rInfo = (await run('SELECT ModeCalcul FROM paie.Rubrique WHERE Id=@r AND Actif=1 AND EstSysteme=0', { r: rid }))[0];
           if (!rInfo) continue;
           const isPct = rInfo.ModeCalcul === 'POURCENTAGE';
@@ -197,13 +248,18 @@ async function deactivateEmploye(db, id, user) {
   await audit(db, user, 'DESACTIVATION', 'Employe', id, null);
 }
 
-const listRubriquesSaisie = (db) => db.query(
-  "SELECT Id, Code, Libelle, Type, ModeCalcul, Majoration, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne FROM paie.Rubrique WHERE Actif = 1 AND Type IN (N'GAIN', N'RETENUE') AND EstSysteme = 0 AND Code <> N'SALBASE' ORDER BY Ordre, Id");
+/** Rubriques saisissables ; la prime d'ancienneté est retirée quand la convention la calcule automatiquement. */
+async function listRubriquesSaisie(db) {
+  const rows = await db.query(
+    "SELECT Id, Code, Libelle, Type, ModeCalcul, Majoration, TauxDefaut, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne FROM paie.Rubrique WHERE Actif = 1 AND Type IN (N'GAIN', N'RETENUE') AND EstSysteme = 0 AND Code <> N'SALBASE' ORDER BY Ordre, Id");
+  if (!rows.some((r) => r.Code === 'PRIME_ANC') || !(await primeAncAuto((t, x) => db.query(t, x)))) return rows;
+  return rows.filter((r) => r.Code !== 'PRIME_ANC');
+}
 
 // ───────────────────────── Rubriques de paie ─────────────────────────
 const listRubriques = (db) => db.query(`
   SELECT r.Id, r.Code, r.Libelle, r.Type, r.ModeCalcul, r.Imposable, r.SoumisCotisation, r.SoumisCfceTrimf,
-         r.PlafondExoneration, r.BaseRetenue, r.Echelonne, r.ProrataJours, r.Majoration, r.Ordre, r.CompteComptable, r.EstSysteme, r.Actif
+         r.PlafondExoneration, r.BaseRetenue, r.Echelonne, r.ProrataJours, r.Majoration, r.TauxDefaut, r.Ordre, r.CompteComptable, r.EstSysteme, r.Actif
   FROM paie.Rubrique r ORDER BY r.Ordre, r.Id`);
 
 /** Plafond d'exonération mensuel (ParametreLegal EXO_<CODE> tenu synchronisé s'il existe déjà). */
@@ -237,6 +293,14 @@ function majorationValue(mode, v) {
   return n;
 }
 
+/** Taux par défaut (%) d'une rubrique en pourcentage : vide = aucun ; sinon entre 0 et 100. */
+function tauxDefautValue(mode, v) {
+  if (mode !== 'POURCENTAGE' || v === undefined || v === null || String(v).trim() === '') return null;
+  const t = Number(String(v).replace(',', '.'));
+  if (!(t > 0 && t <= 100)) throw new Error('Le taux par défaut doit être compris entre 0 et 100 %.');
+  return Math.round(t * 10000) / 10000;
+}
+
 async function saveRubrique(db, d, user) {
   const libelle = str(d.Libelle, 100);
   if (!libelle) throw new Error('Le libellé est obligatoire.');
@@ -262,11 +326,12 @@ async function saveRubrique(db, d, user) {
       if (mode === 'HEURES' && !gain) throw new Error('Le calcul en heures est réservé aux gains (heures supplémentaires).');
       const maj = majorationValue(mode, d.Majoration);
       const prorata = gain && d.ProrataJours && mode !== 'HEURES' ? 1 : 0;
+      const tx = tauxDefautValue(mode, d.TauxDefaut);
       await db.query(`UPDATE paie.Rubrique
         SET Libelle=@l, ModeCalcul=@mc, Imposable=@i, SoumisCotisation=@s, SoumisCfceTrimf=@cf,
-            PlafondExoneration=@pl, BaseRetenue=@br, Echelonne=@ec, ProrataJours=@pj, Majoration=@mj, Ordre=@o, CompteComptable=@cc, Actif=@a
+            PlafondExoneration=@pl, BaseRetenue=@br, Echelonne=@ec, ProrataJours=@pj, Majoration=@mj, TauxDefaut=@tx, Ordre=@o, CompteComptable=@cc, Actif=@a
         WHERE Id=@id`,
-        { l: libelle, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, o: ordre, cc: compte, a: d.Actif === false ? 0 : 1, id });
+        { l: libelle, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, tx, o: ordre, cc: compte, a: d.Actif === false ? 0 : 1, id });
       if (gain && d.PlafondExoneration !== undefined) await syncExonerationParam(db, cur.Code, plafond);
     } else {
       // rubrique système : seuls le libellé, l'ordre et le compte comptable sont modifiables
@@ -290,13 +355,14 @@ async function saveRubrique(db, d, user) {
   if (mode === 'HEURES' && !gain) throw new Error('Le calcul en heures est réservé aux gains (heures supplémentaires).');
   const maj = majorationValue(mode, d.Majoration);
   const prorata = gain && d.ProrataJours && mode !== 'HEURES' ? 1 : 0;
+  const tx = tauxDefautValue(mode, d.TauxDefaut);
   let newId = null;
   try {
     const ins = await db.query(`INSERT INTO paie.Rubrique
-      (Code, Libelle, Type, ModeCalcul, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne, ProrataJours, Majoration, Ordre, CompteComptable, EstSysteme)
+      (Code, Libelle, Type, ModeCalcul, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, BaseRetenue, Echelonne, ProrataJours, Majoration, TauxDefaut, Ordre, CompteComptable, EstSysteme)
       OUTPUT INSERTED.Id
-      VALUES (@c,@l,@t,@mc,@i,@s,@cf,@pl,@br,@ec,@pj,@mj,@o,@cc,0)`,
-      { c: code, l: libelle, t: d.Type, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, o: ordre, cc: compte });
+      VALUES (@c,@l,@t,@mc,@i,@s,@cf,@pl,@br,@ec,@pj,@mj,@tx,@o,@cc,0)`,
+      { c: code, l: libelle, t: d.Type, mc: mode, i: imp, s: cotis, cf: cfce, pl: plafond, br: baseRet, ec: echel, pj: prorata, mj: maj, tx, o: ordre, cc: compte });
     newId = ins[0] ? ins[0].Id : null;
     if (newId && compte) await syncCompteRubrique(db, newId, d.Type, compte);
   } catch (err) {
@@ -320,7 +386,7 @@ const listEmployeRubriques = (db, f = {}) => db.query(`
            WHERE b.EmployeId = er.EmployeId AND l.RubriqueId = er.RubriqueId
              AND (pp.Annee * 12 + pp.Mois) >= (YEAR(er.DateDebut) * 12 + MONTH(er.DateDebut))
              AND (er.DateFin IS NULL OR (pp.Annee * 12 + pp.Mois) <= (YEAR(er.DateFin) * 12 + MONTH(er.DateFin)))
-         ) END AS Rembourse
+         ) + (SELECT ISNULL(SUM(x.Montant), 0) FROM paie.RemboursementPret x WHERE x.EmployeRubriqueId = er.Id) END AS Rembourse
   FROM paie.EmployeRubrique er
   JOIN paie.Employe e ON e.Id = er.EmployeId
   JOIN paie.Rubrique r ON r.Id = er.RubriqueId
@@ -344,7 +410,8 @@ async function saveEmployeRubrique(db, d, user) {
   if (!debut) throw new Error('La date de début est obligatoire.');
   if (fin && fin < debut) throw new Error('La date de fin doit être postérieure ou égale à la date de début.');
 
-  const rInfo = (await db.query('SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif FROM paie.Rubrique WHERE Id = @id', { id: rub }))[0];
+  const rInfo = (await db.query('SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif, TauxDefaut FROM paie.Rubrique WHERE Id = @id', { id: rub }))[0];
+  if (rInfo && rInfo.Code === 'PRIME_ANC' && d.Actif !== false && (await primeAncAuto((t, x) => db.query(t, x)))) throw new Error(MSG_PRIME_AUTO);
   if (!rInfo || !rInfo.Actif || rInfo.EstSysteme || !['GAIN', 'RETENUE'].includes(rInfo.Type)) {
     throw new Error('Rubrique invalide, inactive ou système.');
   }
@@ -352,7 +419,8 @@ async function saveEmployeRubrique(db, d, user) {
   // Remboursement de prêt : montant total + durée en mois → mensualité automatique, fin d'affectation = dernier mois du prêt
   const isPret = !!rInfo.Echelonne && rInfo.Type === 'RETENUE';
   let montant = isPct ? null : num(d.Montant);
-  const taux = isPct ? num(d.Taux) : null;
+  // taux laissé vide : celui de la rubrique (taux par défaut), s'il est défini
+  const taux = isPct ? (d.Taux == null || String(d.Taux).trim() === '' ? num(rInfo.TauxDefaut) : num(d.Taux)) : null;
   let montantPret = null;
   let dureeMois = null;
   if (isPret) {
@@ -372,7 +440,7 @@ async function saveEmployeRubrique(db, d, user) {
   const id = d.Id ? Number(d.Id) : null;
   const chev = await db.query(`SELECT TOP 1 Id FROM paie.EmployeRubrique
     WHERE EmployeId = @e AND RubriqueId = @r AND Actif = 1
-      AND DateDebut <= ISNULL(@fin, '9999-12-31') AND ISNULL(DateFin, '9999-12-31') >= @debut
+      AND DateDebut <= ISNULL(CAST(@fin AS DATE), '9999-12-31') AND ISNULL(DateFin, '9999-12-31') >= CAST(@debut AS DATE)
       AND (@id IS NULL OR Id <> @id)`,
     { e: emp, r: rub, debut, fin, id });
   if (chev[0]) throw new Error('Une affectation active existe déjà pour cet employé et cette rubrique sur ces dates.');
@@ -427,6 +495,19 @@ async function getOrCreatePeriode(db, annee, mois) {
   if (!r[0]) {
     const w = await periodeOuverte(db);
     if (w) throw new Error(`La période ${nomPeriode(w)} est ouverte : clôturez-la avant d'ouvrir ${nomPeriode({ Annee: annee, Mois: mois })}.`);
+    // Les périodes se suivent : l'IR et la TRIMF se calculent en cumul sur l'année, un mois sauté ou ouvert après
+    // un mois suivant fausserait la régularisation de décembre.
+    const k = annee * 12 + mois;
+    const voisins = (await db.query(`SELECT MAX(Annee * 12 + Mois) AS dernier FROM paie.PeriodePaie`))[0] || {};
+    const dernier = voisins.dernier != null ? Number(voisins.dernier) : null;
+    const nomK = (x) => nomPeriode({ Annee: Math.floor((x - 1) / 12), Mois: ((x - 1) % 12) + 1 });
+    if (dernier != null && dernier > k) {
+      throw new Error(`${nomPeriode({ Annee: annee, Mois: mois })} ne peut pas être ouverte : ${nomK(dernier)} existe déjà. Les mois se calculent dans l'ordre (IR en cumul sur l'année). `
+        + "Pour des salaires versés avant l'utilisation de PaieGestion, utilisez « Reprise des cumuls ».");
+    }
+    if (dernier != null && dernier < k - 1) {
+      throw new Error(`Ouvrez d'abord ${nomK(dernier + 1)} : les mois se calculent dans l'ordre, sans en sauter (IR en cumul sur l'année).`);
+    }
     await db.query('INSERT INTO paie.PeriodePaie (Annee, Mois) VALUES (@a, @m)', { a: annee, m: mois });
     r = await db.query('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Annee=@a AND Mois=@m', { a: annee, m: mois });
   }
@@ -442,6 +523,7 @@ async function cloturerPeriode(db, id, user) {
   await assertOuverte(db, id);
   const n = (await db.query('SELECT COUNT(*) AS n FROM paie.BulletinPaie WHERE PeriodeId=@id', { id }))[0].n;
   if (!n) throw new Error('Aucun bulletin à clôturer : calculez la paie avant de clôturer.');
+  await require('./controles').assertClotureAutorisee(db, id);
   await db.query('UPDATE paie.PeriodePaie SET Cloturee=1, DateCloture=SYSDATETIME() WHERE Id=@id', { id });
   await audit(db, user, 'CLOTURE', 'PeriodePaie', id, `${n} bulletins`);
 }
@@ -479,6 +561,7 @@ async function saveVariable(db, d, user) {
   await assertOuverte(db, d.PeriodeId);
   const rInfo = (await db.query('SELECT ModeCalcul, Libelle FROM paie.Rubrique WHERE Id=@r AND Actif=1', { r: Number(d.RubriqueId) }))[0];
   if (!rInfo) throw new Error('Rubrique introuvable ou inactive.');
+  if (await estPrimeAncAuto((t, x) => db.query(t, x), d.RubriqueId)) throw new Error(MSG_PRIME_AUTO);
   const enHeures = rInfo.ModeCalcul === 'HEURES';
   const quantite = enHeures ? num(d.Quantite) : null;
   if (enHeures && !(quantite > 0 && quantite <= 300)) throw new Error(`${rInfo.Libelle} : indiquez un nombre d'heures entre 0 et 300.`);
@@ -610,8 +693,25 @@ async function unverifiedCount(db) {
   return r[0].n;
 }
 
-async function calculerPeriode(db, periodeId, user) {
+/** Libellé du 13ème mois : sa composition si elle tient sur la ligne, sinon le nombre de rubriques. */
+function libelleTreizieme(base, parts, fraction) {
+  const pr = fraction < 1 ? ` ; prorata ${String(Math.round(fraction * 1000) / 10).replace('.', ',')} % de l'année` : '';
+  const complet = `${base} (${parts.join(' + ')}${pr})`;
+  if (complet.length <= 100) return complet;
+  return `${base} (${parts.length} rubriques${pr})`;
+}
+
+/** Libellé de ligne de bulletin limité à 100 caractères (taille de la colonne). */
+const libelleCourt = (l) => { const t = String(l || ''); return t.length <= 100 ? t : `${t.slice(0, 99)}…`; };
+
+/**
+ * Calcule les bulletins d'une période. `employeIds` (facultatif) : ne recalcule que ces employés ;
+ * les bulletins des autres restent tels quels (l'IR en cumul ne dépend que des mois précédents du même employé).
+ */
+async function calculerPeriode(db, periodeId, user, employeIds) {
+  const choix = Array.isArray(employeIds) && employeIds.length ? new Set(employeIds.map(Number)) : null;
   const nonVerifies = await unverifiedCount(db);
+  const avertissements = [];
   const count = await db.tx(async (run) => {
     const per = (await run('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Id=@id', { id: periodeId }))[0];
     if (!per) throw new Error('Période introuvable.');
@@ -621,13 +721,48 @@ async function calculerPeriode(db, periodeId, user) {
     const { debut, fin } = monthBounds(per.Annee, per.Mois);
     const p = await loadParams(run, debut);
     const rub = Object.fromEntries((await run('SELECT Id, Code, Libelle, Ordre FROM paie.Rubrique')).map((r) => [r.Code, r]));
+    // Convention collective : prime d'ancienneté calculée automatiquement si l'entreprise l'a choisi
+    const conv = await convention.enVigueur(run, fin);
+    const regleAnc = conv.primeAncienneteAuto ? conv.regles.ANCIENNETE || null : null;
+    let rubAnc = null; let grilleAnc = null; let minimumsCat = null;
+    if (regleAnc) {
+      rubAnc = (await run(`SELECT Id, Code, Libelle, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, ProrataJours, Ordre
+        FROM paie.Rubrique WHERE Code = N'PRIME_ANC'`))[0];
+      if (!rubAnc) throw new Error("Rubrique « PRIME_ANC » (prime d'ancienneté) introuvable : elle sert au calcul automatique de la convention.");
+      grilleAnc = await convention.grille(run, conv.convention.Id, fin);
+      minimumsCat = new Map((await run('SELECT Code, SalaireMinimum FROM paie.Categorie WHERE SalaireMinimum > 0')).map((c) => [String(c.Code).toUpperCase(), Number(c.SalaireMinimum)]));
+    }
 
-    const employes = await run(`
-      SELECT e.Id, e.EstCadre, e.NombreParts, e.SituationFamiliale, e.ConjointTravaille, e.DateSortie, k.SalaireBase, k.HeuresMensuelles
+    // 13ème mois : versé avec la paie du mois choisi par l'entreprise
+    const cfgTreiz = await treizieme.lire(run);
+    const moisTreiz = !!(cfgTreiz && cfgTreiz.actif && per.Mois === cfgTreiz.mois);
+    let rubTreiz = null;
+    if (moisTreiz) {
+      rubTreiz = (await run(`SELECT Id, Code, Libelle, Imposable, SoumisCotisation, SoumisCfceTrimf, PlafondExoneration, Ordre
+        FROM paie.Rubrique WHERE Code = N'TREIZIEME'`))[0];
+      if (!rubTreiz) throw new Error("Rubrique « 13ème mois » introuvable : relancez l'application pour appliquer la mise à jour.");
+    }
+    let ctxPrets = null;   // retenues antérieures et remboursements des prêts, chargés au premier prêt rencontré
+    let employes = await run(`
+      SELECT e.Id, e.Matricule, e.Nom, e.Prenom, e.EstCadre, e.NombreParts, e.SituationFamiliale, e.ConjointTravaille, e.DateSortie,
+             e.DateEmbauche, e.DateAnciennete, k.SalaireBase, k.HeuresMensuelles, k.Categorie
       FROM paie.Employe e
-      CROSS APPLY (SELECT TOP 1 SalaireBase, HeuresMensuelles FROM paie.Contrat c WHERE c.EmployeId = e.Id AND c.EstActif = 1
+      CROSS APPLY (SELECT TOP 1 SalaireBase, HeuresMensuelles, Categorie FROM paie.Contrat c WHERE c.EmployeId = e.Id AND c.EstActif = 1
                    AND c.DateDebut <= @fin AND (c.DateFin IS NULL OR c.DateFin >= @debut) ORDER BY c.DateDebut DESC) k
       WHERE e.Actif = 1 AND e.DateEmbauche <= @fin AND (e.DateSortie IS NULL OR e.DateSortie >= @debut)`, { debut, fin });
+    // Employés exclus de ce mois de paie : pas de salaire, pas de bulletin
+    let exclus = [];
+    try { exclus = (await run('SELECT EmployeId FROM paie.ExclusionPaie WHERE PeriodeId = @p', { p: periodeId })).map((x) => Number(x.EmployeId)); } catch (err) { exclus = []; }
+    if (exclus.length) {
+      const ex = new Set(exclus);
+      for (const id of ex) await run('DELETE FROM paie.BulletinPaie WHERE EmployeId=@id AND PeriodeId=@per', { id, per: periodeId });
+      if (choix && [...choix].every((id) => ex.has(id))) throw new Error("Les employés choisis sont exclus de ce mois de paie : réintégrez-les d'abord (Paie mensuelle > Exclus du mois).");
+      employes = employes.filter((e) => !ex.has(Number(e.Id)));
+    }
+    if (choix) {
+      employes = employes.filter((e) => choix.has(Number(e.Id)));
+      if (!employes.length) throw new Error("Aucun des employés choisis n'est à payer ce mois-ci (inactif, sans contrat en cours, ou entré/sorti hors du mois).");
+    }
 
     // Cumuls de l'année (bulletins des mois précédents) : base de la retenue d'IR et de TRIMF en cumul annuel
     const cumuls = new Map((await run(`
@@ -656,27 +791,48 @@ async function calculerPeriode(db, periodeId, user) {
     for (const e of employes) {
       let lignes = await run(`
         SELECT r.Id AS RubriqueId, r.Code, r.Libelle, r.Type, r.ModeCalcul, r.Imposable, r.SoumisCotisation, r.SoumisCfceTrimf, r.PlafondExoneration, r.Ordre, r.ProrataJours,
-               r.BaseRetenue, r.Majoration, er.Montant, er.Taux, er.MontantPret, er.DureeMois, er.DateDebut, NULL AS Quantite, 0 AS EstVariable
+               r.BaseRetenue, r.Majoration, er.Montant, er.Taux, er.MontantPret, er.DureeMois, er.DateDebut, NULL AS Quantite, 0 AS EstVariable, er.Id AS AffectationId
         FROM paie.EmployeRubrique er JOIN paie.Rubrique r ON r.Id = er.RubriqueId
         WHERE er.EmployeId=@id AND er.Actif=1 AND er.DateDebut<=@fin AND (er.DateFin IS NULL OR er.DateFin>=@debut)
         UNION ALL
         SELECT r.Id, r.Code, r.Libelle, r.Type, r.ModeCalcul, r.Imposable, r.SoumisCotisation, r.SoumisCfceTrimf, r.PlafondExoneration, r.Ordre, r.ProrataJours,
-               r.BaseRetenue, r.Majoration, ISNULL(v.Montant,0) AS Montant, NULL AS Taux, NULL AS MontantPret, NULL AS DureeMois, NULL AS DateDebut, v.Quantite, 1 AS EstVariable
+               r.BaseRetenue, r.Majoration, ISNULL(v.Montant,0) AS Montant, NULL AS Taux, NULL AS MontantPret, NULL AS DureeMois, NULL AS DateDebut, v.Quantite, 1 AS EstVariable, NULL AS AffectationId
         FROM paie.VariablePaie v JOIN paie.Rubrique r ON r.Id = v.RubriqueId
         WHERE v.EmployeId=@id AND v.PeriodeId=@per`, { id: e.Id, debut, fin, per: periodeId });
 
       // Une rubrique n'apparaît qu'une fois par mois : la variable du mois remplace le montant affecté
       lignes = rubriques.fusionnerVariables(lignes);
 
-      // Prêts : la mensualité du mois (n/durée) remplace le montant ; hors durée du prêt, aucune retenue
+      // Prêts : la mensualité du mois (n/durée) remplace le montant, selon le reste dû (retenues des mois
+      // précédents et remboursements anticipés déduits) ; hors durée du prêt ou prêt soldé, aucune retenue
       for (let i = lignes.length - 1; i >= 0; i--) {
         const l = lignes[i];
         if (!(Number(l.MontantPret) > 0)) continue;
         const dd = isoDate(l.DateDebut instanceof Date ? l.DateDebut.toISOString() : l.DateDebut);
         const idx = (per.Annee * 12 + per.Mois) - (Number(dd.slice(0, 4)) * 12 + Number(dd.slice(5, 7)));
-        const mens = rubriques.mensualitePret(l.MontantPret, l.DureeMois, idx);
+        if (!ctxPrets) ctxPrets = { ret: await prets.retenuesAnterieures(run, per.Annee, per.Mois), rembs: await prets.tousRemboursements(run) };
+        const rb = prets.remboursementsJusqua(ctxPrets.rembs.get(Number(l.AffectationId)) || [], fin);
+        const reste = Number(l.MontantPret) - (ctxPrets.ret.get(Number(l.AffectationId)) || 0) - rb.total;
+        const mens = prets.mensualite({ montant: l.MontantPret, duree: l.DureeMois, idx, reste, option: rb.option });
         if (mens <= 0) { lignes.splice(i, 1); continue; }
         l.Montant = mens; l.Libelle = `${l.Libelle} (${idx + 1}/${l.DureeMois})`;
+      }
+      // Prime d'ancienneté de la convention : remplace toute saisie manuelle de la rubrique PRIME_ANC
+      if (regleAnc) {
+        lignes = lignes.filter((l) => l.Code !== 'PRIME_ANC');
+        const annees = convention.anneesCompletes(e.DateAnciennete || e.DateEmbauche, fin);
+        const taux = convention.tauxAnciennete(regleAnc, annees);
+        if (taux > 0) {
+          const cat = String(e.Categorie || '').toUpperCase();
+          const base = regleAnc.base === 'SALAIRE_BASE' ? Number(e.SalaireBase) : (grilleAnc.get(cat) || minimumsCat.get(cat) || 0);
+          if (!(base > 0)) {
+            avertissements.push(`${e.Matricule} ${e.Nom} ${e.Prenom} : prime d'ancienneté non calculée (${annees} ans) — ${cat ? `catégorie « ${cat} » absente de la grille` : 'aucune catégorie dans le contrat'}.`);
+          } else {
+            lignes.push({ RubriqueId: rubAnc.Id, Code: 'PRIME_ANC', Libelle: `${rubAnc.Libelle} (${annees} ans)`, Type: 'GAIN', ModeCalcul: 'AUTO',
+              Imposable: rubAnc.Imposable, SoumisCotisation: rubAnc.SoumisCotisation, SoumisCfceTrimf: rubAnc.SoumisCfceTrimf, PlafondExoneration: rubAnc.PlafondExoneration,
+              ProrataJours: rubAnc.ProrataJours, Ordre: rubAnc.Ordre, Montant: Math.round(base * taux / 100), Taux: null, BaseCalculee: base, TauxCalcule: taux });
+          }
+        }
       }
       // Acomptes versés à retenir sur cette paie : une ligne de retenue par acompte
       const acomptes = await run('SELECT DateVersement, Montant FROM paie.Acompte WHERE EmployeId = @id AND PeriodeId = @per ORDER BY DateVersement, Id', { id: e.Id, per: periodeId });
@@ -688,6 +844,21 @@ async function calculerPeriode(db, periodeId, user) {
       }
       const sb = rub.SALBASE;
       lignes.unshift({ RubriqueId: sb.Id, Code: sb.Code, Libelle: sb.Libelle, Type: 'GAIN', ModeCalcul: 'AUTO', Imposable: true, SoumisCotisation: true, SoumisCfceTrimf: true, PlafondExoneration: 0, ProrataJours: true, Ordre: sb.Ordre, Montant: Number(e.SalaireBase), Taux: null });
+      // 13ème mois : hors mois de versement, une affectation de la rubrique est ignorée ; au mois de versement,
+      // un montant affecté à l'employé (forfait individuel) l'emporte, sinon calcul selon les paramètres
+      if (cfgTreiz && cfgTreiz.actif && !moisTreiz) lignes = lignes.filter((l) => l.Code !== treizieme.CODE);
+      if (moisTreiz) for (const l of lignes) if (l.Code === treizieme.CODE) l.Libelle = `${String(l.Libelle).replace(/\s*\(.*\)\s*$/, '')} (montant propre à l'agent)`;
+      if (moisTreiz && !lignes.some((l) => l.Code === treizieme.CODE)) {
+        const t = treizieme.calculer(cfgTreiz, { lignes, salaireBase: Number(e.SalaireBase), dateEmbauche: e.DateEmbauche, annee: per.Annee });
+        if (t.montant > 0) {
+          lignes.push({ RubriqueId: rubTreiz.Id, Code: treizieme.CODE, Type: 'GAIN', ModeCalcul: 'AUTO',
+            // le libellé dit de quoi le montant est fait : le bulletin s'explique de lui-même
+            Libelle: libelleTreizieme(rubTreiz.Libelle, cfgTreiz.mode === 'FORFAIT' ? ['forfait'] : t.parts, t.fraction),
+            Imposable: rubTreiz.Imposable, SoumisCotisation: rubTreiz.SoumisCotisation, SoumisCfceTrimf: rubTreiz.SoumisCfceTrimf, PlafondExoneration: rubTreiz.PlafondExoneration,
+            ProrataJours: false, Ordre: rubTreiz.Ordre, Montant: t.montant, Taux: null,
+            BaseCalculee: t.fraction < 1 ? Math.round(t.montant / t.fraction) : null, TauxCalcule: t.fraction < 1 ? Math.round(t.fraction * 1000) / 10 : null });
+        }
+      }
       // Absences non rémunérées approuvées : retenue = salaire de base / diviseur x jours, qui réduit le brut
       const absences = await run(`SELECT c.DateDebut, c.DateFin, c.NombreJours FROM paie.Conge c
         JOIN paie.TypeConge t ON t.Id = c.TypeCongeId
@@ -721,7 +892,7 @@ async function calculerPeriode(db, periodeId, user) {
 
       const ins = (rubId, lib, ordre, base, taux, gain, ret, pat) => run(
         `INSERT INTO paie.LigneBulletin (BulletinId, RubriqueId, Libelle, Base, Taux, MontantGain, MontantRetenue, MontantPatronal, Ordre)
-         VALUES (@b,@r,@l,@base,@taux,@g,@ret,@pat,@o)`, { b: bid, r: rubId, l: lib, base, taux, g: gain, ret, pat, o: ordre });
+         VALUES (@b,@r,@l,@base,@taux,@g,@ret,@pat,@o)`, { b: bid, r: rubId, l: libelleCourt(lib), base, taux, g: gain, ret, pat, o: ordre });
       const cot = (code, base, paramTaux, sal, pat) => {
         if (!sal && !pat) return null;
         const ri = rub[code];
@@ -744,8 +915,8 @@ async function calculerPeriode(db, periodeId, user) {
     }
     return employes.length;
   });
-  await audit(db, user, 'CALCUL', 'PeriodePaie', periodeId, `${count} bulletins`);
-  return { count, nonVerifies };
+  await audit(db, user, 'CALCUL', 'PeriodePaie', periodeId, choix ? `${count} bulletin(s) recalculé(s) (employés choisis)` : `${count} bulletins`);
+  return { count, nonVerifies, avertissements };
 }
 
 const journal = (db, periodeId) => db.query(`
@@ -755,6 +926,30 @@ const journal = (db, periodeId) => db.query(`
   WHERE b.PeriodeId = @p ORDER BY e.Nom, e.Prenom`, { p: periodeId });
 
 /** Détail complet des bulletins d'une période (ou d'un seul bulletin) : sert au PDF et à l'écran de détail. */
+/**
+ * Cumuls de l'année, de janvier au mois du bulletin inclus : bulletins de l'application + reprise des cumuls
+ * (paie versée avant PaieGestion, qui ne connaît que l'imposable, l'IR et la TRIMF). Map EmployeId → cumuls.
+ */
+async function cumulsAnnuels(db, per, employeIds) {
+  const filtre = employeIds && employeIds.length ? `AND b.EmployeId IN (${employeIds.map((x) => Number(x)).join(',')})` : '';
+  const out = new Map();
+  const ajoute = (id, k, v) => { const c = out.get(id) || { mois: 0, Brut: 0, BaseImposable: 0, TotalCotisSalariales: 0, ImpotRevenu: 0, TRIMF: 0, Net: 0, reprise: false }; c[k] += Number(v || 0); out.set(id, c); };
+  for (const r of await db.query(`SELECT b.EmployeId, COUNT(*) AS n, SUM(b.Brut) AS Brut, SUM(b.BaseImposable) AS BaseImposable, SUM(b.TotalCotisSalariales) AS Cot,
+      SUM(b.ImpotRevenu) AS IR, SUM(b.TRIMF) AS TRIMF, SUM(b.Net) AS Net
+    FROM paie.BulletinPaie b JOIN paie.PeriodePaie p ON p.Id = b.PeriodeId
+    WHERE p.Annee = @a AND p.Mois <= @m ${filtre} GROUP BY b.EmployeId`, { a: per.Annee, m: per.Mois })) {
+    ajoute(r.EmployeId, 'mois', r.n); ajoute(r.EmployeId, 'Brut', r.Brut); ajoute(r.EmployeId, 'BaseImposable', r.BaseImposable);
+    ajoute(r.EmployeId, 'TotalCotisSalariales', r.Cot); ajoute(r.EmployeId, 'ImpotRevenu', r.IR); ajoute(r.EmployeId, 'TRIMF', r.TRIMF); ajoute(r.EmployeId, 'Net', r.Net);
+  }
+  for (const x of await db.query(`SELECT b.EmployeId, b.NbMois, b.BrutImposable, b.IrRetenu, b.TrimfRetenu FROM paie.CumulAnterieur b
+    WHERE b.Annee = @a AND b.JusquAuMois < @m ${filtre}`, { a: per.Annee, m: per.Mois })) {
+    if (!out.has(x.EmployeId)) continue;
+    ajoute(x.EmployeId, 'mois', x.NbMois); ajoute(x.EmployeId, 'BaseImposable', x.BrutImposable); ajoute(x.EmployeId, 'ImpotRevenu', x.IrRetenu); ajoute(x.EmployeId, 'TRIMF', x.TrimfRetenu);
+    out.get(x.EmployeId).reprise = true;
+  }
+  return out;
+}
+
 async function getBulletins(db, periodeId, bulletinId) {
   const per = (await db.query('SELECT Id, Annee, Mois, Cloturee FROM paie.PeriodePaie WHERE Id=@id', { id: periodeId }))[0];
   if (!per) throw new Error('Période introuvable.');
@@ -780,7 +975,11 @@ async function getBulletins(db, periodeId, bulletinId) {
     LEFT JOIN paie.PresencePeriode pr ON pr.EmployeId = b.EmployeId AND pr.PeriodeId = b.PeriodeId
     WHERE b.PeriodeId = @p AND (@b IS NULL OR b.Id = @b) ORDER BY l.BulletinId, l.Ordre, l.Id`, { p: periodeId, b: bulletinId || null });
   const soldes = new Map((await soldesAt(db, monthBounds(per.Annee, per.Mois).fin)).map((x) => [x.EmployeId, x]));
-  for (const b of bulletins) { b.lignes = lignes.filter((l) => l.BulletinId === b.Id); b.conge = soldes.get(b.EmployeId) || null; }
+  const cumuls = await cumulsAnnuels(db, per, bulletinId ? bulletins.map((b) => b.EmployeId) : null);
+  for (const b of bulletins) {
+    b.lignes = lignes.filter((l) => l.BulletinId === b.Id); b.conge = soldes.get(b.EmployeId) || null;
+    b.cumuls = cumuls.get(b.EmployeId) || null;
+  }
   return { periode: per, entreprise, bulletins };
 }
 
@@ -844,9 +1043,9 @@ async function saveEntreprise(db, d, user) {
 }
 
 // ───────────────────────── Utilisateurs ─────────────────────────
-const ROLES = ['ADMIN', 'GESTIONNAIRE', 'COMPTABLE', 'LECTEUR'];
+const ROLES = ['ADMIN', 'GESTIONNAIRE', 'VALIDATEUR', 'COMPTABLE', 'LECTEUR'];
 const needsAdmin = async (db) => (await db.query('SELECT COUNT(*) AS n FROM paie.Utilisateur'))[0].n === 0;
-const listUsers = (db) => db.query(`SELECT u.Id, u.Login, u.NomComplet, r.Code AS Role, u.Actif, u.DernierLogin, u.DoitChangerMdp
+const listUsers = (db) => db.query(`SELECT u.Id, u.Login, u.NomComplet, r.Code AS Role, u.Actif, u.DernierLogin, u.DoitChangerMdp, u.TotpActif
   FROM paie.Utilisateur u JOIN paie.Role r ON r.Id = u.RoleId ORDER BY u.Login`);
 
 function checkNewUser(d) {
@@ -942,7 +1141,7 @@ async function listAudit(db, f) {
     AND (@u IS NULL OR a.UtilisateurId = @u) AND (@a IS NULL OR a.Action = @a)
     AND (@t IS NULL OR a.Details LIKE @t OR a.Entite LIKE @t OR a.Action LIKE @t)`;
   const total = Number((await db.query(`SELECT COUNT(*) AS n FROM paie.JournalAudit a ${where}`, p))[0].n);
-  const rows = await db.query(`SELECT a.Id, a.DateAction, a.UtilisateurId, u.NomComplet AS Utilisateur, a.Action, a.Entite, a.EntiteId, a.Details
+  const rows = await db.query(`SELECT a.Id, a.DateAction, a.UtilisateurId, u.NomComplet AS Utilisateur, a.Action, a.Entite, a.EntiteId, a.Details, a.Avant, a.Apres
     FROM paie.JournalAudit a LEFT JOIN paie.Utilisateur u ON u.Id = a.UtilisateurId ${where}
     ORDER BY a.DateAction DESC, a.Id DESC OFFSET @off ROWS FETCH NEXT @n ROWS ONLY`, p);
   const actions = (await db.query('SELECT DISTINCT Action FROM paie.JournalAudit ORDER BY Action')).map((r) => r.Action);
@@ -950,8 +1149,16 @@ async function listAudit(db, f) {
 }
 
 // ───────────────────────── Catégories et classes professionnelles ─────────────────────────
+/** Codes des catégories présentes dans la grille de la convention choisie (leur minimum se gère dans la grille). */
+async function codesEnGrille(db) {
+  try {
+    return new Set((await db.query(`SELECT DISTINCT g.CategorieCode AS c FROM paie.GrilleSalaire g JOIN paie.Convention v ON v.Id = g.ConventionId
+      JOIN paie.Entreprise e ON e.ConventionCode = v.Code AND e.Id = 1`)).map((r) => String(r.c).toUpperCase()));
+  } catch (err) { return new Set(); }
+}
 const listCategories = async (db) => ({
-  categories: await db.query('SELECT Id, Code, Libelle, SalaireMinimum, Actif FROM paie.Categorie ORDER BY Code'),
+  categories: await (async () => { const g = await codesEnGrille(db);
+    return (await db.query('SELECT Id, Code, Libelle, SalaireMinimum, Actif FROM paie.Categorie ORDER BY Code')).map((c) => ({ ...c, EnGrille: g.has(String(c.Code).toUpperCase()) })); })(),
   classes: await db.query('SELECT Id, Code, Libelle, Actif FROM paie.ClasseProfessionnelle ORDER BY Code'),
 });
 
@@ -962,6 +1169,12 @@ async function saveCategorie(db, kind, d, user) {
   if (!libelle) throw new Error('Le libellé est obligatoire.');
   const min = kind === 'categorie' && d.SalaireMinimum !== '' && d.SalaireMinimum != null ? num(d.SalaireMinimum, NaN) : null;
   if (min !== null && (!Number.isFinite(min) || min < 0)) throw new Error('Le salaire minimum doit être un montant positif (ou vide).');
+  if (d.Id && kind === 'categorie') {
+    const cur = (await db.query('SELECT Code, SalaireMinimum FROM paie.Categorie WHERE Id=@id', { id: Number(d.Id) }))[0];
+    if (cur && (await codesEnGrille(db)).has(String(cur.Code).toUpperCase()) && Number(cur.SalaireMinimum || 0) !== Number(min || 0)) {
+      throw new Error(`Le salaire minimum de ${cur.Code} vient de la grille de la convention collective : il se modifie dans Paramètres > Convention collective > « Nouvelle grille », avec sa date d'effet. C'est ce montant de la grille qui sert au calcul de la prime d'ancienneté.`);
+    }
+  }
   if (d.Id) {
     if (kind === 'categorie') await db.query('UPDATE paie.Categorie SET Libelle=@l, SalaireMinimum=@m, Actif=@a WHERE Id=@id', { l: libelle, m: min, a: d.Actif ? 1 : 0, id: Number(d.Id) });
     else await db.query('UPDATE paie.ClasseProfessionnelle SET Libelle=@l, Actif=@a WHERE Id=@id', { l: libelle, a: d.Actif ? 1 : 0, id: Number(d.Id) });
@@ -1015,16 +1228,21 @@ async function paramConge(db, dateIso) {
 async function soldesAt(db, dateIso) {
   const rate = await paramConge(db, dateIso);
   const rows = await db.query(`
-    SELECT e.Id AS EmployeId, e.Matricule, e.Nom, e.Prenom, e.DateEmbauche, e.SoldeCongesInitial, e.DateSoldeConges,
+    SELECT e.Id AS EmployeId, e.Matricule, e.Nom, e.Prenom, e.DateEmbauche, e.DateAnciennete, e.SoldeCongesInitial, e.DateSoldeConges,
       ISNULL((SELECT SUM(c.NombreJours) FROM paie.Conge c JOIN paie.TypeConge t ON t.Id = c.TypeCongeId
               WHERE c.EmployeId = e.Id AND t.Code = N'ANNUEL' AND c.Statut IN (N'APPROUVE', N'PRIS')
                 AND c.DateDebut >= ISNULL(e.DateSoldeConges, e.DateEmbauche) AND c.DateDebut <= @d), 0) AS Pris
     FROM paie.Employe e WHERE e.Actif = 1 AND e.DateEmbauche <= @d ORDER BY e.Nom, e.Prenom`, { d: dateIso });
+  // Jours supplémentaires d'ancienneté (règle CONGE de la convention) : acquis à chaque anniversaire d'ancienneté
+  let regleConge = null;
+  try { regleConge = (await convention.enVigueur((t, x) => db.query(t, x), dateIso)).regles.CONGE || null; } catch (e) { regleConge = null; }
   return rows.map((e) => {
     const depuis = e.DateSoldeConges || e.DateEmbauche;
+    const base = conges.calcSolde({ initial: e.SoldeCongesInitial, depuis, jusqu: dateIso, pris: e.Pris, joursParMois: rate });
+    const supp = regleConge ? conges.supplementsAnciennete(e.DateAnciennete || e.DateEmbauche, depuis, dateIso, (n) => convention.joursSupplementairesAnciennete(regleConge, n)) : 0;
     return {
       EmployeId: e.EmployeId, Matricule: e.Matricule, Nom: e.Nom, Prenom: e.Prenom, Depuis: depuis, Initial: Number(e.SoldeCongesInitial),
-      ...conges.calcSolde({ initial: e.SoldeCongesInitial, depuis, jusqu: dateIso, pris: e.Pris, joursParMois: rate })
+      ...base, supplement: supp, acquis: Math.round((base.acquis + supp) * 10) / 10, solde: Math.round((base.solde + supp) * 10) / 10,
     };
   });
 }
@@ -1117,7 +1335,8 @@ async function saveCompteRubrique(db, d, user) {
 }
 
 const PARAMS_COMPTA_CLES = ['COMPTE_REMUNERATION_DUE', 'CODE_JOURNAL', 'COMPTE_GAIN_DEFAUT', 'COMPTE_RETENUE_DEFAUT', 'COMPTE_COTIS_SAL_DEFAUT',
-  'COMPTE_IMPOT_DEFAUT', 'COMPTE_CHARGE_PAT_DEFAUT', 'COMPTE_ORGANISME_PAT_DEFAUT'];
+  'COMPTE_IMPOT_DEFAUT', 'COMPTE_CHARGE_PAT_DEFAUT', 'COMPTE_ORGANISME_PAT_DEFAUT',
+  'COMPTE_PROV_CONGE_CHARGE', 'COMPTE_PROV_CONGE', 'COMPTE_PROV_CONGE_SOC', 'COMPTE_PROV_CONGE_SOC_DETTE'];
 const listParamsCompta = (db) => db.query('SELECT Cle, Valeur FROM paie.ParametreCompta ORDER BY Cle');
 
 async function saveParamCompta(db, cle, valeur, user) {
@@ -1150,6 +1369,30 @@ async function ecrituresPeriode(db, periodeId) {
   return { periode: per, date: fin, journal: params.CODE_JOURNAL || 'OD', piece: `PAIE-${per.Annee}-${String(per.Mois).padStart(2, '0')}`, ...e };
 }
 
+/**
+ * Écritures avec options : cumul de janvier au mois de la période, regroupement par compte.
+ * opts = { cumul: bool, regroupe: bool }
+ */
+async function ecrituresOptions(db, periodeId, opts = {}) {
+  // analytique : charges ventilées par service (src/main/comptaExport.js)
+  const lire = opts.analytique ? (id) => require('./comptaExport').ecrituresAnalytiques(db, id) : (id) => ecrituresPeriode(db, id);
+  let e = await lire(periodeId);
+  if (opts.cumul) {
+    const per = e.periode;
+    const pers = await db.query('SELECT Id FROM paie.PeriodePaie WHERE Annee = @a AND Mois <= @m ORDER BY Mois', { a: per.Annee, m: per.Mois });
+    const liste = [];
+    for (const p of pers) { const x = Number(p.Id) === Number(periodeId) ? e : await lire(Number(p.Id)); if (!x.vide) liste.push(x); }
+    if (!liste.length) return e;
+    const c = compta.cumulerEcritures(liste);
+    e = { ...e, ...c, vide: false, cumul: true, nbMois: liste.length, piece: `PAIE-${per.Annee}-01-${String(per.Mois).padStart(2, '0')}` };
+  }
+  if (opts.regroupe && !e.vide) {
+    const plan = Object.fromEntries((await listPlan(db)).map((x) => [x.Compte, x.Libelle]));
+    e = { ...e, ...compta.regrouperParCompte(e.lignes, plan), regroupe: true };
+  }
+  return e;
+}
+
 async function reversementsPeriode(db, periodeId) {
   const rows = await db.query(`SELECT r.Code, SUM(l.MontantRetenue) AS Ret, SUM(l.MontantPatronal) AS Pat
     FROM paie.LigneBulletin l JOIN paie.BulletinPaie b ON b.Id = l.BulletinId JOIN paie.Rubrique r ON r.Id = l.RubriqueId
@@ -1162,11 +1405,12 @@ const virementsPeriode = (db, periodeId) => db.query(`
   FROM paie.BulletinPaie b JOIN paie.Employe e ON e.Id = b.EmployeId WHERE b.PeriodeId = @p ORDER BY e.Nom, e.Prenom`, { p: periodeId });
 
 module.exports = {
+  cumulsAnnuels,
   audit, monthBounds,
   listEmployes, getEmploye, saveEmploye, deactivateEmploye, listRubriquesSaisie,
   listRubriques, saveRubrique, listEmployeRubriques, saveEmployeRubrique, closeEmployeRubrique, deleteEmployeRubrique,
   listCategories, saveCategorie, listTypesConge, saveTypeConge, listConges, saveConge, setStatutConge, deleteConge, soldesAt, setSoldeInitial,
-  listPlan, savePlanCompte, listComptesRubriques, saveCompteRubrique, listParamsCompta, saveParamCompta, ecrituresPeriode, reversementsPeriode, virementsPeriode, getOrCreatePeriode, findPeriode, cloturerPeriode, listVariables, saveVariable, deleteVariable, periodeOuverte, rouvrirPeriode, listPresences, savePresence, deletePresence, listCumuls, saveCumul, deleteCumul, importCumuls,
+  listPlan, savePlanCompte, listComptesRubriques, saveCompteRubrique, listParamsCompta, saveParamCompta, ecrituresPeriode, ecrituresOptions, reversementsPeriode, virementsPeriode, getOrCreatePeriode, findPeriode, cloturerPeriode, listVariables, saveVariable, deleteVariable, periodeOuverte, assertOuverte, rouvrirPeriode, listPresences, savePresence, deletePresence, listCumuls, saveCumul, deleteCumul, importCumuls,
   calculerPeriode, journal, getBulletins, unverifiedCount, loadParams, frDate,
   listParams, saveRow, deleteRow, getEntreprise, saveEntreprise,
   ROLES, needsAdmin, listUsers, createUser, setUserActive, resetPassword, changePassword, connexionBloquee, debloquerUtilisateur, listAudit,

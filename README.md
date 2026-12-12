@@ -104,3 +104,136 @@ Exécutez `sql/migration_09.sql` (ou laissez l'application le faire au démarrag
 * **Acomptes** (Paie mensuelle > Acomptes) : saisie de l'avance versée, reçu PDF à faire signer, retenue automatique sur le bulletin du mois (« Acompte versé le … »).
 * **Du net au brut** (page Employés) : salaire de base qui donne un net souhaité, avec les taux et barèmes en vigueur.
 * **Import Excel ou CSV** : employés (page Employés > Importer) et variables du mois (Variables du mois > Importer depuis Excel). Modèle à télécharger ; chaque ligne est contrôlée et le résultat affiché avant tout enregistrement. Formats : .xlsx (première feuille) ou .csv ; pas l'ancien .xls.
+
+## 12. Version 1.2.0 : conventions collectives
+
+Au démarrage, PaieGestion applique la migration `sql/migration_10.sql` (sinon : l'exécuter une fois dans SSMS, base PaieGestion sélectionnée).
+
+1. **Paramètres > Convention collective** : choisissez la convention de votre secteur (ex. *Systèmes Financiers Décentralisés* pour la microfinance) et cochez « Calculer automatiquement la prime d'ancienneté ».
+2. **Fiche de chaque employé** : la catégorie du contrat doit être une catégorie de la grille (`SFD-I.1` à `SFD-VII.3`). Renseignez la *date d'ancienneté* si une ancienneté antérieure est reprise.
+3. **Rubriques affectées** : retirez la prime d'ancienneté saisie à la main (elle est ignorée quand le calcul est automatique ; le Diagnostic la signale).
+4. **Faites vérifier les règles** par votre comptable, puis cliquez « Marquer vérifiée ». Les règles non vérifiées figurent dans la fiche « Paramètres à faire valider ».
+
+Calcul : prime = salaire de la grille de la catégorie (en vigueur le mois de paie) × taux. Taux SFD depuis le 1er janvier 2023 (avenant du 15 mars 2023) : 2 % après 2 ans, +1 point par an jusqu'à 7 ans, +2 points par an dès la 8e année, +3 points par an dès la 15e (7 % à 7 ans, 13 % à 10 ans, 24 % à 15 ans, 39 % à 20 ans). Avant 2023 : +1 point par an, plafonné à 30 ans.
+
+Une nouvelle grille ou une nouvelle version de règle prend effet à une date donnée ; les mois antérieurs ne changent pas.
+
+### Version 1.2.1
+- Migration `sql/migration_11.sql` (appliquée au démarrage) : base de calcul de la prime d'ancienneté choisie par l'entreprise, pour toutes les périodes (Paramètres > Convention collective). Pour la convention SFD, elle est réglée sur le **salaire de base**.
+- Paie mensuelle : « Calculer pour… » et « Recalculer » sur chaque ligne.
+
+## 13. Version 1.3.0 : 13ème mois
+
+Migration `sql/migration_12.sql` (appliquée au démarrage) : rubrique « 13ème mois » (gain imposable, soumis à cotisations, compte 6612) et paramètres de l'entreprise.
+
+Paramètres > 13ème mois : activer, choisir le mois de versement (décembre par défaut) et le montant :
+- **somme des rubriques** cochées, telles qu'affectées à chaque agent le mois du versement (salaire de base du contrat, prime d'ancienneté, indemnités…) ;
+- ou **forfait** identique pour tous ;
+- option **au prorata** du temps de présence dans l'année (au jour près) pour les agents embauchés en cours d'année.
+
+Forfait propre à un agent : lui affecter la rubrique « 13ème mois » avec le montant (fiche, Rubriques de paie ou Variables du mois). Hors du mois de versement, la rubrique n'est jamais payée. Le montant entre dans le brut imposable du mois : l'IR de décembre (régularisation annuelle) et les cotisations en tiennent compte.
+
+## 14. Version 1.4.0 : imports et maquettes
+
+Trois imports (fichier Excel .xlsx ou CSV « ; »), chacun avec sa maquette téléchargeable et une analyse avant enregistrement :
+
+| Import | Où | Colonnes obligatoires |
+|---|---|---|
+| Employés | Employés > Importer | Matricule, Nom, Prénom, Date d'embauche, Salaire de base |
+| Variables du mois (période ouverte) | Paie mensuelle > Variables > Importer | Matricule ; Rubrique + Heures ou Montant, ou Jours travaillés ; Période (MM/AAAA) facultative |
+| Rubriques affectées sur une période | Rubriques de paie > Affectations > Importer | Matricule, Rubrique, Date de début (+ Montant mensuel, Taux %, ou Montant du prêt et Durée) |
+
+## 15. Version 1.5.0 : montants des rubriques par agent
+
+Rubriques de paie > **Montants par agent** : un agent par ligne, une rubrique par colonne (montant mensuel, ou taux pour une rubrique en %).
+- Modification directe dans le tableau, avec une **date d'effet** (par défaut le 1er jour de la période ouverte). Une affectation commencée avant est clôturée la veille et une nouvelle commence à la date d'effet : l'historique est conservé. Case vidée = rubrique retirée.
+- **Exporter vers Excel** : fichier CSV pré-rempli avec les montants en vigueur. On le modifie dans Excel puis **Importer** : case vide = inchangé, 0 = retirer ; seuls les montants qui changent sont listés et appliqués.
+- Rubriques en heures et prêts échelonnés : hors tableau (variables du mois, affectations).
+
+## 16. Version 1.6.0 : employés exclus d'un mois de paie
+
+Migration `sql/migration_13.sql` (appliquée au démarrage). Paie mensuelle > **Exclus du mois…** : un ou plusieurs employés, avec un motif (suspension du contrat, congé sans solde…), ne perçoivent pas de salaire ce mois-là ; aucun bulletin n'est calculé et un bulletin déjà calculé est supprimé. L'employé reste actif et revient le mois suivant. « Réintégrer » annule l'exclusion (puis « Recalculer »). Seule la période ouverte se modifie ; l'IR en cumul tient compte de ce mois sans revenu.
+
+## 17. Version 1.7.0 : sécurité (HTTPS, double authentification), contrôles et prêts
+
+Migration `sql/migration_14.sql` (appliquée au démarrage) : remboursements de prêts, colonnes de double authentification.
+
+### Double authentification
+- **Retirée** (décembre 2026, à la demande de l'administrateur) : la connexion se fait par identifiant et mot de passe seuls. Les codes déjà activés sur un téléphone ne sont plus demandés.
+- Le code est conservé : pour la rétablir, passer `DEUX_FACTEURS` à `true` dans `src/main/api.js` et remettre les boutons de l'interface.
+
+### Mode réseau HTTPS (plusieurs postes)
+- Sur le serveur : `node server.js --reseau` (port 8443 ; `--port 9443` pour un autre). Les adresses à ouvrir depuis les postes s'affichent (`https://NOM-DU-SERVEUR:8443/`). Ouvrir le port dans le pare-feu Windows.
+- Chaque navigateur a sa propre session ; cookie `Secure`, HSTS ; noms d'hôte contrôlés ; la connexion SQL ne se configure que sur le serveur ou par un administrateur.
+- Certificat : celui de votre organisation dans `%PROGRAMDATA%\PaieGestion\reseau.json` (`{"certificat": "C:\\...\\paie.pfx", "motDePasse": "...", "noms": ["paie.mon-sfd.sn"]}`) ; sinon un certificat auto-signé est créé au premier lancement, avec un fichier `.cer` à installer sur les postes (Autorités de certification racines de confiance) pour supprimer l'avertissement.
+- Le mode poste (`node server.js` sans option) reste inchangé : 127.0.0.1 seulement, jeton de lancement.
+
+### Contrôles et états
+- Rapports > **Comparaison M-1** (et bouton « Écarts M-1 » de la paie) ; la clôture rappelle le nombre d'écarts.
+- Rapports > **Par rubrique** ; bulletins avec **cumuls de l'année**.
+- Prêts : **Échéancier** (Rubriques de paie > Affectations), **remboursement anticipé**, **solde**. La mensualité suit le reste dû.
+
+## 18. Taux par défaut des rubriques en pourcentage
+
+Migration `sql/migration_15.sql` (appliquée au démarrage). Dans le catalogue des rubriques, une rubrique « Pourcentage du salaire de base » porte un **taux** : il est proposé à chaque affectation (et repris à l'import quand la colonne « Taux (%) » est vide), puis reste modifiable agent par agent. Changer ce taux ne modifie pas les affectations déjà enregistrées.
+
+## 19. Comptabilité regroupée par compte et état 1024 (DGID)
+
+Migration `sql/migration_16.sql` (appliquée au démarrage).
+
+### Écritures regroupées par compte
+Comptabilité > Écritures de paie : « Présentation » = détail par rubrique ou **regroupé par compte** (une ligne par compte, débit et crédit compensés, rubriques regroupées indiquées) ; « Période » = le mois ou le **cumul depuis janvier**. L'export CSV suit le choix affiché.
+
+### État 1024
+Déclarations > État 1024 : au format de l'imprimé de la DGID.
+- **En-tête** : effectifs sénégalais et étrangers (hommes, femmes), salaires versés et CFCE par nationalité, commissions et honoraires (art. 185 CGI, saisis).
+- **Versements effectués** : pour chaque mois, IR, TRIMF et CFCE des bulletins, montant global ; date du versement, n° de quittance et observations saisis avec « Versements et quittances… » ; ligne d'ajustement saisie.
+- **Une ligne par salarié** : matricule, type et n° de pièce, civilité, prénom, nom, adresse, nationalité (S/E), sexe, situation, enfants, épouses, parts, mois travaillés, salaire annuel (brut imposable hors avantages en nature), avantages en nature (rubrique AVANTAGE_NAT ou compte 6617), total brut imposable, IR, TRIMF, CFCE, indemnités pour frais d'emploi (part non imposable du brut).
+- Fiche employé : nationalité, type de pièce d'identité, nombre d'épouses (aussi dans l'import des employés).
+- Un avertissement s'affiche si les totaux par salarié et par mois ne concordent pas.
+
+## 20. Contrôles, journal technique et sauvegarde automatique
+
+Migration `sql/migration_17.sql` (paramètre légal SMIG_MENSUEL, 64 223 FCFA, à vérifier).
+
+- **Contrôles de la paie** (écran Paie mensuelle) : net à payer négatif = **bloquant** (clôture refusée) ; net nul et salaire de base inférieur au SMIG = alertes.
+- **Journal technique** : `%PROGRAMDATA%\PaieGestion\journaux\paiegestion-AAAA-MM-JJ.log` (démarrage, arrêt, erreurs, sauvegardes), conservé 30 jours. Aucune donnée de paie n'y est écrite.
+- **Sauvegarde automatique** (Paramètres > Sauvegarde) : chaque jour à l'heure choisie si PaieGestion est ouvert, sinon dès son prochain démarrage ; copie dans un second dossier (disque externe, partage) ; conservation réglable (3 copies gardées au moins) ; échec signalé dans « À traiter » à l'accueil.
+- **Chiffrement des copies** : « Créer la clé de chiffrement » télécharge un fichier de clé protégé par une phrase secrète (12 caractères au moins). Le serveur ne garde que la clé publique. Restauration d'une copie chiffrée :
+  `node scripts\dechiffrer-sauvegarde.js "copie.pgbk" "cle_sauvegarde_….pem"` puis restauration du `.bak` obtenu comme d'habitude.
+  Sans le fichier de clé ET la phrase, les copies chiffrées sont illisibles.
+
+## 21. Validation de la paie (séparation des tâches) et audit avant / après
+
+Migration `sql/migration_18.sql`.
+
+- **Rôle « Validateur de la paie »** (DAF, DG) : consulte et valide, ne saisit ni ne calcule. Dès qu'un utilisateur Validateur **actif** existe, la validation devient **obligatoire** : la clôture et l'export de l'ordre de virement sont refusés tant que la paie n'est pas validée.
+- La personne qui a fait le **dernier calcul ne peut pas valider** (un administrateur peut valider la paie calculée par un autre).
+- Un nouveau calcul **annule** la validation (tracé). Le validateur peut **rejeter** avec un motif, affiché à l'écran Paie et sur l'accueil jusqu'au recalcul.
+- **Journal d'audit avant / après** : pour les fiches employés (banque, compte, salaire, contrat…), les affectations de rubriques, les rubriques, les paramètres légaux et barèmes, l'activation des utilisateurs, seuls les champs modifiés sont tracés (« Banque : CBAO → SGBS »).
+
+## 22. Congés payés et fin de contrat
+
+Migration `sql/migration_19.sql` (rubriques variables de congé et de fin de contrat ; paramètre FIN_CDD_PCT = 7 %, à vérifier).
+Les taux viennent des règles de la **convention collective** (Paramètres > Convention collective : CONGE, PREAVIS, LICENCIEMENT, RETRAITE, DECES) et des paramètres légaux : ils s'adaptent sans changer le programme (nouveau Code du travail, loi n° 2026-18).
+
+- **Soldes de congés** : les jours supplémentaires d'ancienneté de la convention (SFD : +1 j après 10 ans, +2 après 15…) sont acquis à chaque anniversaire.
+- **Allocation de congé** (Congés > bouton « Allocation… » sur un congé annuel approuvé) : salaire moyen des 12 derniers bulletins × jours / 24 ; le salaire habituel étant maintenu, seul le **complément** est ajouté à la paie (rubrique COMPL_CONGE).
+- **Départ** (Employés > Actions > « Départ / solde de tout compte… ») : indemnité compensatrice de congés, préavis non effectué à la demande de l'employeur, indemnité de licenciement (tranches par année, fractions au mois près ; supplément économique), départ à la retraite (tranches + prime), décès (+ frais funéraires), fin de CDD (7 % du brut perçu). Faute lourde : seuls les congés.
+  Boutons : **reçu pour solde de tout compte** (PDF), **certificat de travail** (PDF), **report dans la paie du mois de sortie** (variables + date de sortie ; recalculer ensuite l'employé, la régularisation IR de sortie s'applique).
+
+## 23. Analytique, provision congés, contrats et ayants droit
+
+Migration `sql/migration_20.sql`.
+
+- **Analytique** : case « Ventiler les charges par service » ; la section est le code du service (Département) de chaque salarié. Les charges (classe 6) sont réparties par section, les comptes de tiers restent globaux ; l'écriture reste équilibrée. Valable pour l'affichage et l'export CSV (colonne « Section analytique »).
+- **Provision pour congés payés** (Comptabilité > Provision congés payés) : jours restants × salaire moyen / 24 par salarié, charges patronales au taux moyen des 12 derniers mois ; écriture 6611/4282 et 6641/4386 (comptes modifiables), export CSV.
+- **Contrats** : terme du CDD et fin de la période d'essai sur la fiche ; l'accueil signale les CDD à échéance sous 30 jours et les fins d'essai sous 15 jours.
+- **Ayants droit** (Employés > Actions > « Ayants droit… ») : conjoint(e), enfants avec date de naissance et âge ; écart signalé avec le nombre d'enfants de la fiche (qui détermine les parts).
+
+
+## 24. Fin d'année, aide intégrée, tests sur SQL Server
+
+- **Fin d'année** (menu Paie, droit « paie ») : pour l'exercice choisi, liste ordonnée de ce qu'il reste à faire — douze paies clôturées, 13ème mois, quittances de l'état 1024, contrats échus, provision pour congés, paramètres légaux de l'année suivante, sauvegarde d'archive, ouverture de janvier. Chaque ligne ouvre la page où l'on agit ; l'assistant ne modifie rien.
+- **Aide** (menu Administration, tous les rôles) : fiches pratiques avec recherche. Le bouton « ? » de l'en-tête ouvre la fiche de la page en cours. Le contenu est dans `renderer/aide.js`.
+- **Test d'intégration sur un vrai SQL Server** : `scripts/test-sqlserver.js` crée une base jetable `PaieGestionTest`, y exécute `PaieGestion_schema.sql` et toutes les migrations, puis déroule un exercice complet (employés, calcul de deux mois, contrôles, validation, clôture, états, écritures, provision, solde de tout compte, audit). Il tourne automatiquement sur GitHub à chaque envoi (onglet *Actions*, SQL Server 2022). Pour le lancer sur un serveur de test : `set PG_SQL_SERVER=…` `set PG_SQL_USER=…` `set PG_SQL_PASSWORD=…` puis `node scripts\test-sqlserver.js` (le compte doit pouvoir créer une base ; **ne jamais viser la base de production**, le script supprime et recrée `PaieGestionTest`).

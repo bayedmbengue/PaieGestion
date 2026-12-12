@@ -87,6 +87,20 @@ test('diagnostic : chaque contrôle donne un état ; une erreur SQL n\'arrête p
       if (/db_backupoperator/.test(sql)) return [{ bo: 0, ow: 0, sa: 0 }];
       if (/COL_LENGTH\(N'paie\.Contrat', N'Motif'\)/.test(sql)) return [{ a: 1, b: 1, c: 1, d: 2 }];
       if (/OBJECT_ID\(N'paie\.ArchiveBulletin'/.test(sql)) return [{ a: 1, b: 1, c: 1 }];
+      if (/OBJECT_ID\(N'paie\.RegleConvention'/.test(sql)) return [{ a: 1, b: 1, c: 1, d: 1 }];
+      if (/COUNT\(\*\) AS n FROM paie\.Convention WHERE Code IN/.test(sql)) return [{ n: 2 }];
+      if (/COL_LENGTH\(N'paie\.Entreprise', N'PrimeAncienneteBase'\)/.test(sql)) return [{ c: 40 }];
+      if (/COL_LENGTH\(N'paie\.Entreprise', N'TreiziemeActif'\)/.test(sql)) return [{ c: 1, n: 1 }];
+      if (/OBJECT_ID\(N'paie\.ExclusionPaie'/.test(sql)) return [{ t: 1 }];
+      if (/OBJECT_ID\(N'paie\.RemboursementPret'/.test(sql)) return [{ t: 1, c: 1 }];
+      if (/COL_LENGTH\(N'paie\.Rubrique', N'TauxDefaut'\)/.test(sql)) return [{ c: 9 }];
+      if (/COL_LENGTH\(N'paie\.Employe', N'NombreEpouses'\)/.test(sql)) return [{ c: 1, v: 1, e: 1 }];
+      if (/Code = N'SMIG_MENSUEL'/.test(sql)) return [{ n: 1 }];
+      if (/COL_LENGTH\(N'paie\.JournalAudit', N'Apres'\)/.test(sql)) return [{ r: 1, v: 1, a: 1 }];
+      if (/Code = N'FIN_CDD_PCT'\) AS p/.test(sql)) return [{ r: 5, p: 1 }];
+      if (/COL_LENGTH\(N'paie\.Employe', N'FinEssai'\)/.test(sql)) return [{ f: 1, a: 1, c: 1 }];
+      if (/Code IN \(N'SMIG_MENSUEL', N'PRORATA_JOURS'\)/.test(sql)) return [{ n: 2 }];
+      if (/SELECT ConventionCode, PrimeAncienneteAuto FROM paie\.Entreprise/.test(sql)) return [{ ConventionCode: null, PrimeAncienneteAuto: false }];
       if (/ParametreLegal WHERE Verifie=0/.test(sql)) return [{ p: 3, i: 0, t: 6 }];
       if (/FROM paie\.ArchiveBulletin a JOIN/.test(sql)) return [];
       if (/NOT EXISTS \(SELECT 1 FROM paie\.ArchiveBulletin/.test(sql)) return [{ Annee: 2026, Mois: 10 }];
@@ -107,18 +121,22 @@ test('diagnostic : chaque contrôle donne un état ; une erreur SQL n\'arrête p
   assert.equal(etat('Périodes clôturées sans archive'), 'alerte');
   assert.equal(etat('Net des bulletins'), 'erreur');
   assert.equal(etat('Administrateurs actifs'), 'alerte');
-  assert.equal(r.checks.length, 12);
-  assert.equal(r.resume.ok + r.resume.alerte + r.resume.erreur, 12);
+  assert.equal(etat('Convention de l\'entreprise'), 'alerte');
+  assert.equal(etat('Prime d\'ancienneté'), 'ok');
+  assert.equal(r.checks.length, 14);
+  assert.equal(r.resume.ok + r.resume.alerte + r.resume.erreur, 14);
 });
 
 test('fiche des paramètres à faire valider : une ligne par valeur, colonnes de visa', async () => {
   const db = { async query(sql) {
     if (/FROM paie\.ParametreLegal/.test(sql)) return [{ Code: 'TRIMF_REGLE', Libelle: 'Règle TRIMF', Valeur: 1, DateDebut: '2026-01-01', Source: 'À confirmer' }];
     if (/FROM paie\.BaremeIR/.test(sql)) return [];
+    if (/FROM paie\.RegleConvention/.test(sql)) return [{ Type: 'ANCIENNETE', Valeur: '{"base":"GRILLE","mode":"CUMUL","debutAnnees":2,"tauxDebut":2,"paliers":[{"deAnnee":3,"points":1},{"deAnnee":8,"points":2}],"plafondAnnees":null}', DateDebut: '2023-01-01', Source: 'Avenant SFD 2023' }];
     return [{ SalaireMin: 0, SalaireMax: 599999, Montant: 900, DateDebut: '2026-01-01' }];
   } };
   const html = await diagnostic.ficheValidation(db, { Nom: 'SOCIÉTÉ TEST' });
   assert.ok(html.includes('Paramètres légaux à faire valider') && html.includes('TRIMF_REGLE') && html.includes('Barème TRIMF'));
   assert.ok(html.includes('Valeur confirmée') && html.includes('Visa / remarque'));
   assert.ok(html.includes('599 999'));
+  assert.ok(html.includes('Prime d') && html.includes('+2 pt/an dès la 8e année'));
 });

@@ -1,0 +1,36 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Paie-Test-2026!"
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Paie-Test-2026!' -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev --ignore-scripts
+      - name: Vérification syntaxique
+        run: for f in main.js preload.js server.js src/main/*.js src/web/*.js renderer/*.js scripts/*.js; do node --check "$f" || exit 1; done
+      - name: Tests unitaires
+        run: node --test "test/*.test.js"
+      - name: Test d'intégration sur SQL Server 2022
+        env:
+          PG_SQL_SERVER: localhost
+          PG_SQL_USER: sa
+          PG_SQL_PASSWORD: "Paie-Test-2026!"
+        run: node scripts/test-sqlserver.js

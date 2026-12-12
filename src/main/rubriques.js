@@ -81,8 +81,9 @@ function calculerAssiettes(lignes, salaireBase = 0, params = null, opts = {}) {
     return {
       ...l,
       Montant: m,
-      BaseCalculee: isPct ? Number(salaireBase || 0) : null,
-      TauxCalcule: isPct ? Number(l.Taux) : null,
+      // une ligne automatique peut fournir sa propre base et son taux (ex. prime d'ancienneté : grille x taux)
+      BaseCalculee: l.BaseCalculee != null ? l.BaseCalculee : isPct ? Number(salaireBase || 0) : null,
+      TauxCalcule: l.TauxCalcule != null ? l.TauxCalcule : isPct ? Number(l.Taux) : null,
     };
   });
 

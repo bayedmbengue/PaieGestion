@@ -270,3 +270,87 @@ test('import des variables : rubrique par code ou libellé, heures, montant ou j
   assert.match(r.lignes[5].erreurs.join(), /Indiquez une rubrique/);
   assert.equal(r.lignes[2].libelle, 'M1 — DIOP Awa · 18 jour(s) travaillé(s)');
 });
+
+test('import des variables : colonne Période facultative, contrôlée contre la période ouverte', async () => {
+  const db = { async query(sql) {
+    if (/FROM paie\.PeriodePaie WHERE Cloturee = 0/.test(sql)) return [{ Id: 12, Annee: 2026, Mois: 12 }];
+    if (/FROM paie\.Employe e/.test(sql)) return [{ Id: 7, Matricule: 'M1', Nom: 'DIOP', Prenom: 'Awa' }];
+    if (/FROM paie\.Rubrique WHERE Actif = 1/.test(sql)) return [{ Id: 60, Code: 'PRIME_EXC', Libelle: 'Prime exceptionnelle', ModeCalcul: 'VARIABLE', Type: 'GAIN' }];
+    return [];
+  } };
+  const f = csvB64(['Matricule;Rubrique;Montant;Période (MM/AAAA)', 'M1;PRIME_EXC;1000;12/2026', 'M1;PRIME_EXC;1000;11/2026', 'M1;PRIME_EXC;1000;', 'M1;PRIME_EXC;1000;décembre']);
+  const r = await importation.analyser(db, 'variables', 'v.csv', f);
+  assert.equal(r.valides, 2);
+  assert.match(r.lignes[1].erreurs.join(), /seule la période ouverte \(12\/2026\)/);
+  assert.match(r.lignes[3].erreurs.join(), /période illisible/);
+});
+
+test('import des rubriques affectées sur une période : montant, taux, prêt, dates et contrôles', async () => {
+  const db = { async query(sql) {
+    if (/FROM paie\.Employe e/.test(sql)) return [{ Id: 7, Matricule: 'M1', Nom: 'DIOP', Prenom: 'Awa' }, { Id: 8, Matricule: 'M2', Nom: 'FALL', Prenom: 'Modou' }];
+    if (/FROM paie\.Rubrique WHERE Actif = 1/.test(sql)) return [
+      { Id: 4, Code: 'PRIME_LOG', Libelle: 'Indemnité de logement', ModeCalcul: 'FIXE', Type: 'GAIN' },
+      { Id: 9, Code: 'COTIS_MUT', Libelle: 'Mutuelle', ModeCalcul: 'POURCENTAGE', Type: 'RETENUE' },
+      { Id: 10, Code: 'PRET', Libelle: 'Remboursement prêt', ModeCalcul: 'FIXE', Type: 'RETENUE', Echelonne: true },
+      { Id: 51, Code: 'HS_15', Libelle: 'Heures sup.', ModeCalcul: 'HEURES', Type: 'GAIN' }];
+    return [];
+  } };
+  const f = csvB64([
+    'Matricule;Rubrique (code ou libellé);Montant mensuel;Taux (%);Date de début;Date de fin;Montant du prêt;Durée (mois)',
+    'M1;PRIME_LOG;100 000;;01/01/2027;31/12/2027;;',
+    'M2;Mutuelle;;2,5;01/01/2027;;;',
+    'M1;PRET;;;01/01/2027;;300000;10',
+    'M1;PRIME_LOG;100000;;01/01/2027;;;',
+    'M2;PRIME_LOG;;;01/01/2027;;;',
+    'M1;HS_15;5;;01/01/2027;;;',
+    'M2;PRIME_LOG;5000;;01/03/2027;01/02/2027;;',
+    'M9;PRIME_LOG;5000;;01/03/2027;;;',
+  ]);
+  const r = await importation.analyser(db, 'affectations', 'a.csv', f);
+  assert.deepEqual([r.total, r.valides], [8, 3]);
+  assert.equal(r.lignes[0].libelle, 'M1 — DIOP Awa · Indemnité de logement · 100000 FCFA/mois · du 01/01/2027 au 31/12/2027');
+  assert.match(r.lignes[3].erreurs.join(), /en double/);
+  assert.match(r.lignes[4].erreurs.join(), /montant mensuel/);
+  assert.match(r.lignes[5].erreurs.join(), /variables du mois/);
+  assert.match(r.lignes[6].erreurs.join(), /antérieure/);
+  assert.match(r.lignes[7].erreurs.join(), /Matricule inconnu/);
+  const t = importation.colonnes('affectations');
+  assert.deepEqual(t.filter((c) => c.obligatoire).map((c) => c.entete), ['Matricule', 'Rubrique (code ou libellé)', 'Date de début']);
+  assert.match(await importation.TYPES.affectations.modele(), /^﻿Matricule;Rubrique \(code ou libellé\);Montant mensuel/);
+});
+
+test("import des rubriques affectées : enregistrement réel des lignes valides (prêt : mensualité et fin calculées)", async () => {
+  const inserts = [];
+  const RUBS = { 4: { Code: 'PRIME_LOG', Libelle: 'Indemnité de logement', ModeCalcul: 'FIXE', Type: 'GAIN', Actif: true, EstSysteme: false },
+    10: { Code: 'PRET', Libelle: 'Remboursement prêt', ModeCalcul: 'FIXE', Type: 'RETENUE', Actif: true, EstSysteme: false, Echelonne: true } };
+  const db = { async query(sql, p) {
+    if (/FROM paie\.Employe e/.test(sql)) return [{ Id: 7, Matricule: 'M1', Nom: 'DIOP', Prenom: 'Awa' }];
+    if (/FROM paie\.Rubrique WHERE Actif = 1/.test(sql)) return Object.entries(RUBS).map(([Id, r]) => ({ Id: Number(Id), ...r }));
+    if (/SELECT Code, Libelle, Type, ModeCalcul, Echelonne, EstSysteme, Actif, TauxDefaut FROM paie\.Rubrique WHERE Id = @id/.test(sql)) return [RUBS[p.id]];
+    if (/SELECT TOP 1 Id FROM paie\.EmployeRubrique/.test(sql)) return [];
+    if (/INSERT INTO paie\.EmployeRubrique/.test(sql)) { inserts.push(p); return []; }
+    return [];
+  } };
+  const f = csvB64(['Matricule;Rubrique;Montant mensuel;Date de début;Date de fin;Montant du prêt;Durée (mois)',
+    'M1;PRIME_LOG;100000;01/01/2027;31/12/2027;;', 'M1;PRET;;01/01/2027;;300000;10']);
+  const r = await importation.importer(db, 'affectations', 'a.csv', f, null);
+  assert.equal(r.importees, 2);
+  assert.deepEqual([inserts[0].r, inserts[0].m, inserts[0].debut, inserts[0].fin], [4, 100000, '2027-01-01', '2027-12-31']);
+  assert.deepEqual([inserts[1].mp, inserts[1].dm, inserts[1].m, inserts[1].fin], [300000, 10, 30000, '2027-10-31']);
+});
+
+test("import des employés : catégorie et classe écrites en clair (« Catégorie 3 », « Classe VII ») reconnues", () => {
+  const refs = {
+    categories: [{ Code: 'SFD-VII.3', Libelle: 'SFD Classe VII cat. 3 — Cadres dirigeants' }, { Code: 'SFD-III.1', Libelle: 'SFD Classe III cat. 1' }, { Code: 'C2', Libelle: 'Agent de maîtrise' }],
+    classes: [{ Code: 'B', Libelle: 'Classe B' }],
+  };
+  const base = { matricule: 'M5', nom: 'Ndia', prenom: 'Abdo', datedembauche: '2025-01-06', salairedebase: '190000' };
+  const l = (cat, cl) => importation.ligneEmploye({ ...base, categorie: cat, classe: cl }, refs);
+  let r = l('Catégorie 3', 'Classe VII');
+  assert.deepEqual([r.d.Categorie, r.d.Echelon, r.erreurs], ['SFD-VII.3', '', []]);
+  r = l('3', '7'); assert.equal(r.d.Categorie, 'SFD-VII.3');               // classe en chiffres
+  r = l('agent de maîtrise', 'classe b'); assert.deepEqual([r.d.Categorie, r.d.Echelon, r.erreurs], ['C2', 'B', []]);   // libellé, classe en clair
+  r = l('sfd-iii.1', ''); assert.deepEqual([r.d.Categorie, r.erreurs], ['SFD-III.1', []]);
+  r = l('Catégorie 9', 'Classe VII'); assert.match(r.erreurs.join(), /Catégorie inconnue « Catégorie 9 » \(classe « Classe VII »\).*SFD-VII\.3/);
+  r = l('', 'Classe Z'); assert.match(r.erreurs.join(), /Classe inconnue « Classe Z »/);
+});
