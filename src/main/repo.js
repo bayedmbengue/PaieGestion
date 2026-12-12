@@ -169,6 +169,8 @@ async function saveEmploye(db, d, user) {
         // état 1024 : champs absents (import ancien format…) = valeur actuelle conservée
         NatSet: d.Nationalite === undefined ? 0 : 1, Nat: str(d.Nationalite, 50),
         PieceSet: d.TypePiece === undefined ? 0 : 1, Piece: str(d.TypePiece, 40),
+        EssaiSet: d.FinEssai === undefined ? 0 : 1, Essai: d.FinEssai ? isoDate(d.FinEssai) : null,
+        EchSet: d.EcheanceContrat === undefined ? 0 : 1, Ech: d.EcheanceContrat ? isoDate(d.EcheanceContrat) : null,
         EpSet: d.NombreEpouses === undefined ? 0 : 1, Ep: d.NombreEpouses === undefined || d.NombreEpouses === null || String(d.NombreEpouses).trim() === '' ? null : Math.max(0, Math.min(4, Math.trunc(num(d.NombreEpouses)))),
       };
       let id = d.Id ? Number(d.Id) : null;
@@ -178,14 +180,16 @@ async function saveEmploye(db, d, user) {
           NumeroIPRES=@Ipres, NumeroCSS=@Css, ModePaiement=@Mode, Banque=@Banque, NumeroCompte=@Compte,
           DepartementId=@Dep, PosteId=@Poste, DateEmbauche=@Emb, DateSortie=@Sortie, DateAnciennete=@Anc,
           Nationalite = CASE WHEN @NatSet = 1 THEN @Nat ELSE Nationalite END, TypePiece = CASE WHEN @PieceSet = 1 THEN @Piece ELSE TypePiece END,
-          NombreEpouses = CASE WHEN @EpSet = 1 THEN @Ep ELSE NombreEpouses END WHERE Id=@Id`, { ...p, Id: id });
+          NombreEpouses = CASE WHEN @EpSet = 1 THEN @Ep ELSE NombreEpouses END,
+          FinEssai = CASE WHEN @EssaiSet = 1 THEN CAST(@Essai AS DATE) ELSE FinEssai END,
+          EcheanceContrat = CASE WHEN @EchSet = 1 THEN CAST(@Ech AS DATE) ELSE EcheanceContrat END WHERE Id=@Id`, { ...p, Id: id });
       } else {
         id = (await run(`INSERT INTO paie.Employe (Matricule, Nom, Prenom, Sexe, DateNaissance, NumeroCNI, Telephone, Adresse,
           SituationFamiliale, ConjointTravaille, NombreEnfants, NombreParts, EstCadre, NumeroIPRES, NumeroCSS, ModePaiement, Banque, NumeroCompte,
-          DepartementId, PosteId, DateEmbauche, DateSortie, DateAnciennete, Nationalite, TypePiece, NombreEpouses)
+          DepartementId, PosteId, DateEmbauche, DateSortie, DateAnciennete, Nationalite, TypePiece, NombreEpouses, FinEssai, EcheanceContrat)
           OUTPUT INSERTED.Id
           VALUES (@Matricule, @Nom, @Prenom, @Sexe, @DateNaissance, @CNI, @Tel, @Adr, @Sit, @Conj, @Enf, @Parts, @Cadre, @Ipres, @Css,
-                  @Mode, @Banque, @Compte, @Dep, @Poste, @Emb, @Sortie, @Anc, @NatIns, @Piece, @Ep)`, { ...p, NatIns: p.Nat || 'Sénégalaise' }))[0].Id;
+                  @Mode, @Banque, @Compte, @Dep, @Poste, @Emb, @Sortie, @Anc, @NatIns, @Piece, @Ep, CAST(@Essai AS DATE), CAST(@Ech AS DATE))`, { ...p, NatIns: p.Nat || 'Sénégalaise' }))[0].Id;
       }
       // Contrat actif : mis à jour sur place, ou créé
       // Catégorie et classe professionnelle (codes définis dans Paramètres) ; avertissement si le salaire est sous le minimum de la catégorie
@@ -1331,7 +1335,8 @@ async function saveCompteRubrique(db, d, user) {
 }
 
 const PARAMS_COMPTA_CLES = ['COMPTE_REMUNERATION_DUE', 'CODE_JOURNAL', 'COMPTE_GAIN_DEFAUT', 'COMPTE_RETENUE_DEFAUT', 'COMPTE_COTIS_SAL_DEFAUT',
-  'COMPTE_IMPOT_DEFAUT', 'COMPTE_CHARGE_PAT_DEFAUT', 'COMPTE_ORGANISME_PAT_DEFAUT'];
+  'COMPTE_IMPOT_DEFAUT', 'COMPTE_CHARGE_PAT_DEFAUT', 'COMPTE_ORGANISME_PAT_DEFAUT',
+  'COMPTE_PROV_CONGE_CHARGE', 'COMPTE_PROV_CONGE', 'COMPTE_PROV_CONGE_SOC', 'COMPTE_PROV_CONGE_SOC_DETTE'];
 const listParamsCompta = (db) => db.query('SELECT Cle, Valeur FROM paie.ParametreCompta ORDER BY Cle');
 
 async function saveParamCompta(db, cle, valeur, user) {
@@ -1369,12 +1374,14 @@ async function ecrituresPeriode(db, periodeId) {
  * opts = { cumul: bool, regroupe: bool }
  */
 async function ecrituresOptions(db, periodeId, opts = {}) {
-  let e = await ecrituresPeriode(db, periodeId);
+  // analytique : charges ventilées par service (src/main/comptaExport.js)
+  const lire = opts.analytique ? (id) => require('./comptaExport').ecrituresAnalytiques(db, id) : (id) => ecrituresPeriode(db, id);
+  let e = await lire(periodeId);
   if (opts.cumul) {
     const per = e.periode;
     const pers = await db.query('SELECT Id FROM paie.PeriodePaie WHERE Annee = @a AND Mois <= @m ORDER BY Mois', { a: per.Annee, m: per.Mois });
     const liste = [];
-    for (const p of pers) { const x = Number(p.Id) === Number(periodeId) ? e : await ecrituresPeriode(db, Number(p.Id)); if (!x.vide) liste.push(x); }
+    for (const p of pers) { const x = Number(p.Id) === Number(periodeId) ? e : await lire(Number(p.Id)); if (!x.vide) liste.push(x); }
     if (!liste.length) return e;
     const c = compta.cumulerEcritures(liste);
     e = { ...e, ...c, vide: false, cumul: true, nbMois: liste.length, piece: `PAIE-${per.Annee}-01-${String(per.Mois).padStart(2, '0')}` };

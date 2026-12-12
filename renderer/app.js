@@ -485,6 +485,11 @@ async function pageAccueil() {
       else if (va.rejet && can('paie')) aTraiter.unshift(['#FDE7E7', '#C0392B', 'alert', `<b>Paie rejetée</b> par ${esc(va.rejet.par || '—')} : ${esc(va.rejet.motif)}`, 'Corriger', 'paie']);
     }
   }
+  const ech = can('read') ? await api('emp:echeances').catch(() => []) : [];
+  for (const x of ech) {
+    if (x.FinEssai && String(x.FinEssai).slice(0, 10) >= today()) aTraiter.push(['#E3EEFB', '#2F6FB5', 'users', `<b>Fin d'essai</b> de ${esc(x.Nom)} ${esc(x.Prenom)} le ${fmtDate(x.FinEssai)} : confirmer ou rompre`, 'Voir', 'employes']);
+    else if (x.EcheanceContrat) aTraiter.push(['#FDEFD9', '#D9822B', 'calendar', `<b>CDD</b> de ${esc(x.Nom)} ${esc(x.Prenom)} à échéance le ${fmtDate(x.EcheanceContrat)} : renouveler ou préparer la sortie`, 'Voir', 'employes']);
+  }
   const heure = now.getHours();
   const prenom = String(state.user.nom || '').trim().split(/\s+/)[0] || '';
   const dateCourte = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(now);
@@ -569,10 +574,11 @@ async function pageEmployes() {
     const list = rows.filter((r) => `${r.Matricule} ${r.Nom} ${r.Prenom} ${r.Poste || ''}`.toLowerCase().includes(q));
     $('#tb').innerHTML = list.map((r) => `<tr class="click" data-id="${r.Id}"><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td>
       <td>${esc(r.Poste || '')}</td><td>${esc(r.Categorie || '')}${r.Echelon ? ' / ' + esc(r.Echelon) : ''}</td><td>${r.EstCadre ? 'Cadre' : 'Non-cadre'}</td><td class="n">${esc(String(r.NombreParts).replace('.', ','))}</td>
-      <td>${fmtDate(r.DateEmbauche)}</td><td class="n">${fmt(r.SalaireBase)}</td>${can('paie') ? `<td class="n acts"><button class="s" data-emod="${r.Id}">Modifier</button><button class="s" data-edep="${r.Id}">Départ / solde de tout compte…</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="10" class="empty">Aucun employé. Cliquez sur « Nouvel employé » pour commencer.</td></tr>';
+      <td>${fmtDate(r.DateEmbauche)}</td><td class="n">${fmt(r.SalaireBase)}</td>${can('paie') ? `<td class="n acts"><button class="s" data-emod="${r.Id}">Modifier</button><button class="s" data-eay="${r.Id}">Ayants droit…</button><button class="s" data-edep="${r.Id}">Départ / solde de tout compte…</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="10" class="empty">Aucun employé. Cliquez sur « Nouvel employé » pour commencer.</td></tr>';
     document.querySelectorAll('#tb tr[data-id]').forEach((tr) => { tr.onclick = () => guard(openEmploye)(Number(tr.dataset.id)); });
     document.querySelectorAll('#tb [data-emod]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openEmploye)(Number(b.dataset.emod)); }; });
     document.querySelectorAll('#tb [data-edep]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openDepart)(rows.find((x) => Number(x.Id) === Number(b.dataset.edep))); }; });
+    document.querySelectorAll('#tb [data-eay]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openAyantsDroit)(rows.find((x) => Number(x.Id) === Number(b.dataset.eay))); }; });
     regrouperActions('#tb td.acts');
   };
   $('#q').oninput = draw; draw();
@@ -623,6 +629,8 @@ async function openEmploye(id) {
       ${sel('Catégorie professionnelle', 'Categorie', [['', '—']].concat(cats.categories.filter((c) => c.Actif || c.Code === e.Categorie).map((c) => [c.Code, `${c.Code} — ${c.Libelle}`])), e.Categorie || '')}
       ${sel('Classe professionnelle', 'Echelon', [['', '—']].concat(cats.classes.filter((c) => c.Actif || c.Code === e.Echelon).map((c) => [c.Code, `${c.Code} — ${c.Libelle}`])), e.Echelon || '')}
       ${sel('Type de contrat', 'TypeContrat', [['CDI', 'CDI'], ['CDD', 'CDD'], ['STAGE', 'Stage'], ['JOURNALIER', 'Journalier'], ['CONSULTANT', 'Consultant']], e.TypeContrat)}
+      ${inp('Terme du CDD (échéance)', 'EcheanceContrat', e.EcheanceContrat ? String(e.EcheanceContrat).slice(0, 10) : '', 'date')}
+      ${inp("Fin de la période d'essai", 'FinEssai', e.FinEssai ? String(e.FinEssai).slice(0, 10) : '', 'date')}
       ${inp('Salaire de base (FCFA) *', 'SalaireBase', e.SalaireBase, 'number', 'required min="1" step="1"')}
       ${sel('Mode de paiement', 'ModePaiement', [['VIREMENT', 'Virement'], ['ESPECES', 'Espèces'], ['CHEQUE', 'Chèque'], ['MOBILE', 'Mobile money']], e.ModePaiement)}
       ${inp('Banque', 'Banque', e.Banque || '')}${inp('N° de compte', 'NumeroCompte', e.NumeroCompte || '')}
@@ -952,6 +960,31 @@ async function openAllocation(c) {
       await api('conge:allocationReporter', { employeId: c.EmployeId, jours: Number(c.NombreJours), date: String(c.DateDebut).slice(0, 10) });
       toast('Complément ajouté aux variables du mois. Recalculez cet employé.'); return true;
     } }] : []),
+  });
+}
+
+/** Ayants droit d'un salarié (conjoint, enfants). */
+async function openAyantsDroit(emp, data) {
+  const d = data || await api('ayant:list', emp.Id);
+  const LIEN = { CONJOINT: 'Conjoint(e)', ENFANT: 'Enfant', AUTRE: 'Autre' };
+  const age = (dn) => { if (!dn) return ''; const n = new Date(dn); const t = new Date(); let a = t.getFullYear() - n.getFullYear(); if (t < new Date(t.getFullYear(), n.getMonth(), n.getDate())) a -= 1; return `${a} an(s)`; };
+  openModal({
+    title: `Ayants droit — ${emp.Nom} ${emp.Prenom}`, wide: true,
+    body: `${d.ecart ? `<div class="banner" style="margin:0 0 8px">${esc(d.ecart)}</div>` : ''}
+      <table class="mini"><thead><tr><th>Lien</th><th>Nom et prénom</th><th>Naissance</th><th>Âge</th><th>À charge</th><th></th></tr></thead><tbody>
+      ${d.ayants.map((a) => `<tr><td>${esc(LIEN[a.Lien] || a.Lien)}</td><td><b>${esc(a.Nom)}</b> ${esc(a.Prenom)}</td><td>${a.DateNaissance ? fmtDate(a.DateNaissance) : '—'}</td><td>${esc(age(a.DateNaissance))}</td><td>${a.ACharge ? 'Oui' : 'Non'}</td>
+        <td class="n">${can('write') ? `<button class="s d" data-ayd="${a.Id}">Retirer</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Aucun ayant droit enregistré.</td></tr>'}
+      </tbody></table>
+      ${can('write') ? `<h4>Ajouter</h4><form id="ayf" class="grid two" novalidate>
+        ${sel('Lien', 'Lien', [['ENFANT', 'Enfant'], ['CONJOINT', 'Conjoint(e)'], ['AUTRE', 'Autre']], 'ENFANT')}${sel('Sexe', 'Sexe', [['', '—'], ['F', 'Féminin'], ['M', 'Masculin']], '')}
+        ${inp('Nom', 'Nom', emp.Nom || '')}${inp('Prénom', 'Prenom', '')}${inp('Date de naissance', 'DateNaissance', '', 'date')}
+        <label class="f chk"><input type="checkbox" name="ACharge" checked> <span>À charge</span></label></form>` : ''}`,
+    buttons: [{ label: 'Fermer', onClick: () => true }].concat(can('write') ? [{ label: 'Ajouter', cls: 'p', onClick: async () => {
+      const f = $('#ayf');
+      const r = await api('ayant:save', { EmployeId: emp.Id, Lien: f.Lien.value, Sexe: f.Sexe.value, Nom: f.Nom.value, Prenom: f.Prenom.value, DateNaissance: f.DateNaissance.value, ACharge: f.ACharge.checked });
+      toast('Ayant droit ajouté.'); openAyantsDroit(emp, r); return false;
+    } }] : []),
+    onOpen: (root) => { root.querySelectorAll('[data-ayd]').forEach((b) => { b.onclick = guard(async () => { const r = await api('ayant:delete', Number(b.dataset.ayd)); toast('Retiré.'); openAyantsDroit(emp, r); }); }); },
   });
 }
 
@@ -2186,10 +2219,11 @@ async function tabTypesConge() {
 
 // ───────────── Comptabilité ─────────────
 async function pageCompta() {
-  const tabs = [['ecritures', 'Écritures de paie'], ['reverser', 'À reverser'], ['virements', 'Ordre de virement'], ['comptes', 'Comptes et paramètres']];
+  const tabs = [['ecritures', 'Écritures de paie'], ['reverser', 'À reverser'], ['virements', 'Ordre de virement'], ['provision', 'Provision congés payés'], ['comptes', 'Comptes et paramètres']];
   $('#page').innerHTML = `<div class="tabs">${tabs.map(([id, t]) => `<button data-xtab="${id}" class="${state.comptaTab === id ? 'on' : ''}">${t}</button>`).join('')}</div><div id="tabc"></div>`;
   document.querySelectorAll('[data-xtab]').forEach((b) => { b.onclick = () => { state.comptaTab = b.dataset.xtab; pageCompta(); }; });
   if (state.comptaTab === 'comptes') return tabComptes();
+  if (state.comptaTab === 'provision') return tabProvision();
   const periode = await comptaBarre();
   if (state.comptaTab === 'reverser') return tabReverser(periode);
   if (state.comptaTab === 'virements') return tabVirements(periode);
@@ -2208,24 +2242,54 @@ async function comptaBarre() {
 async function tabEcritures(periode) {
   const body = $('#cbody');
   if (!periode) { body.innerHTML = '<p class="empty">Période non ouverte : calculez d\'abord la paie.</p>'; return; }
-  const opts = { regroupe: state.comptaRegroupe === 'compte', cumul: state.comptaCumul === 'annee' };
+  const opts = { regroupe: state.comptaRegroupe === 'compte', cumul: state.comptaCumul === 'annee', analytique: !!state.comptaAnalytique };
   const e = await api('compta:ecritures', periode.Id, opts);
   if (e.vide) { body.innerHTML = '<p class="empty">Aucun bulletin pour cette période : calculez d\'abord la paie.</p>'; return; }
-  if (can('export')) $('#cbtn').innerHTML = '<button id="cx">Exporter les écritures (CSV)</button>';
+  if (can('export')) $('#cbtn').innerHTML = '<button id="cx">Exporter (CSV)</button><button id="csage" class="p" title="Fichier à importer dans Sage 100 par un format paramétrable (voir l\'aide)">Exporter pour Sage 100</button>';
   const moisTxt = e.cumul ? `Cumul de janvier à ${MOIS[periode.Mois - 1].toLowerCase()} ${periode.Annee} (${e.nbMois} mois)` : `${MOIS[periode.Mois - 1]} ${periode.Annee}`;
   body.innerHTML = `${e.sansCompte.length ? `<div class="banner"><b>${e.sansCompte.length} rubrique(s) sans compte attribué</b> (compte par défaut utilisé) : ${e.sansCompte.map(esc).join(' ; ')}. Attribuez-leur un compte dans « Comptes et paramètres ».</div>` : ''}
     <div class="bar">
       <label class="inl">Présentation <select id="cgrp"><option value="rubrique">Détail par rubrique</option><option value="compte" ${opts.regroupe ? 'selected' : ''}>Regroupé par compte</option></select></label>
       <label class="inl">Période <select id="ccum"><option value="mois">Le mois</option><option value="annee" ${opts.cumul ? 'selected' : ''}>Cumul depuis janvier</option></select></label>
+      <label class="inl"><input type="checkbox" id="cana" ${opts.analytique ? 'checked' : ''}> Ventiler les charges par service (analytique)</label>
       <span class="sp"></span>${e.equilibre ? '<span class="badge ok">Écriture équilibrée</span>' : '<span class="badge err">Écriture NON équilibrée</span>'}${e.cumul ? '' : periode.Cloturee ? ' <span class="badge ok">Période clôturée</span>' : ' <span class="badge warn">Période ouverte</span>'}</div>
     <p class="muted" style="margin:0 0 8px">${esc(moisTxt)} — Journal <b>${esc(e.journal)}</b> — Pièce <b>${esc(e.piece)}</b> — Date <b>${fmtDate(e.date)}</b>${e.regroupe ? ' — <b>une ligne par compte</b> (débit et crédit compensés)' : ''}</p>
-    <div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th><th>${e.regroupe ? 'Rubriques regroupées' : 'Libellé'}</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
-    ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td class="muted">${esc(l.compteLibelle)}</td><td>${e.regroupe ? `<span class="muted">${esc(l.libelles.join(' · '))}</span>` : esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('')}
-    <tr class="tot"><td colspan="3">Total</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td></tr></tbody></table></div>
+    <div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th>${e.analytique ? '<th>Section</th>' : ''}<th>${e.regroupe ? 'Rubriques regroupées' : 'Libellé'}</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
+    ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td class="muted">${esc(l.compteLibelle)}</td>${e.analytique ? `<td>${l.section ? `<span class="badge">${esc(l.section)}</span>` : (String(l.compte).startsWith('6') ? '<span class="muted">sans service</span>' : '')}</td>` : ''}<td>${e.regroupe ? `<span class="muted">${esc(l.libelles.join(' · '))}</span>` : esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('')}
+    <tr class="tot"><td colspan="${e.analytique ? 4 : 3}">Total</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td></tr></tbody></table></div>
     <p class="muted">Écriture globale de la paie (OD). Les comptes sont des propositions SYSCOHADA à faire valider par votre comptable.</p>`;
   $('#cgrp').onchange = () => { state.comptaRegroupe = $('#cgrp').value; guard(tabEcritures)(periode); };
   $('#ccum').onchange = () => { state.comptaCumul = $('#ccum').value; guard(tabEcritures)(periode); };
+  $('#cana').onchange = () => { state.comptaAnalytique = $('#cana').checked; guard(tabEcritures)(periode); };
+  if ($('#csage')) $('#csage').onclick = guard(async () => {
+    const r = await api('compta:sage', periode.Id, opts);
+    if (r.saved) toast('Fichier pour Sage 100 enregistré. Importez-le avec votre format paramétrable (colonnes : journal ; date JJMMAA ; pièce ; compte ; libellé ; débit ; crédit ; section).');
+  });
   if ($('#cx')) $('#cx').onclick = guard(async () => { const r = await api('compta:csv', periode.Id, opts); if (r.saved) toast('Fichier CSV enregistré.'); });
+}
+
+/** Provision pour congés payés à une date (fin d'exercice) et son écriture. */
+async function tabProvision() {
+  if (!state.provDate) state.provDate = `${new Date().getFullYear()}-12-31`;
+  const p = await api('compta:provision', state.provDate);
+  $('#tabc').innerHTML = `<div class="bar"><h2>Provision pour congés payés</h2>
+      <label class="inl">au <input type="date" id="pvd" value="${esc(p.date)}"></label><span class="sp"></span>
+      ${can('export') ? '<button id="pvcsv">Exporter (CSV)</button><button id="pvsage" class="p">Exporter pour Sage 100</button>' : ''}</div>
+    <p class="muted" style="margin:0 0 8px">Pour chaque salarié : jours de congé restants × salaire moyen des 12 derniers mois / ${p.joursParMois * 12}. Charges patronales estimées au taux moyen de la paie des 12 derniers mois : <b>${String(p.tauxCharges).replace('.', ',')} %</b>.</p>
+    <div class="dcols2">
+      <section class="dcard"><div class="dch"><h3>Écriture proposée — pièce ${esc(p.ecriture.piece)}</h3></div>
+        <table class="mini"><thead><tr><th>Compte</th><th>Libellé</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
+        ${p.ecriture.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td>${esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Aucune provision.</td></tr>'}
+        </tbody></table><p class="muted" style="margin:6px 0 0">Comptes modifiables dans « Comptes et paramètres ». À extourner à l'ouverture de l'exercice suivant.</p></section>
+      <section class="dcard"><div class="dch"><h3>Synthèse</h3></div>
+        <ul class="plain"><li>Salariés concernés : <b>${p.lignes.length}</b></li><li>Provision : <b>${fmt(p.total)}</b> FCFA</li><li>Charges patronales : <b>${fmt(p.charges)}</b> FCFA</li><li>Total : <b>${fmt(p.total + p.charges)}</b> FCFA</li></ul></section>
+    </div>
+    <div class="tw" style="margin-top:12px"><table><thead><tr><th>Matricule</th><th>Salarié</th><th class="n">Jours restants</th><th class="n">Salaire moyen</th><th class="n">Provision</th><th class="n">Charges</th></tr></thead><tbody>
+    ${p.lignes.map((l) => `<tr><td>${esc(l.matricule)}</td><td><b>${esc(l.nom)}</b></td><td class="n">${esc(String(l.jours).replace('.', ','))}</td><td class="n">${fmt(l.salaireMoyen)}</td><td class="n">${fmt(l.provision)}</td><td class="n">${fmt(l.charges)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Aucun solde de congés à cette date.</td></tr>'}
+    ${p.lignes.length ? `<tr class="tot"><td colspan="4">Total</td><td class="n">${fmt(p.total)}</td><td class="n">${fmt(p.charges)}</td></tr>` : ''}</tbody></table></div>`;
+  $('#pvd').onchange = () => { state.provDate = $('#pvd').value; guard(tabProvision)(); };
+  if ($('#pvcsv')) $('#pvcsv').onclick = guard(async () => { const r = await api('compta:provisionExport', p.date, 'csv'); if (r.saved) toast('Fichier CSV enregistré.'); });
+  if ($('#pvsage')) $('#pvsage').onclick = guard(async () => { const r = await api('compta:provisionExport', p.date, 'sage'); if (r.saved) toast('Fichier pour Sage 100 enregistré.'); });
 }
 
 async function tabReverser(periode) {

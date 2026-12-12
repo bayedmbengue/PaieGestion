@@ -4,7 +4,7 @@
  * paramètres à valider, intégrité des bulletins archivés, sauvegarde, cohérence des données.
  * Lecture seule : aucune donnée n'est modifiée.
  */
-const { migration08Ok, migration09Ok, migration10Ok, migration11Ok, migration12Ok, migration13Ok, migration14Ok, migration15Ok, migration16Ok, migration17Ok, migration18Ok, migration19Ok } = require('./migrate');
+const { migration08Ok, migration09Ok, migration10Ok, migration11Ok, migration12Ok, migration13Ok, migration14Ok, migration15Ok, migration16Ok, migration17Ok, migration18Ok, migration19Ok, migration20Ok } = require('./migrate');
 const convention = require('./convention');
 const archive = require('./archive');
 const sauvegarde = require('./sauvegarde');
@@ -60,6 +60,7 @@ async function executer(db) {
     if (!(await migration17Ok(db))) manque.push('17');
     if (!(await migration18Ok(db))) manque.push('18');
     if (!(await migration19Ok(db))) manque.push('19');
+    if (!(await migration20Ok(db))) manque.push('20');
     return manque.length ? { etat: 'erreur', detail: `Migration(s) non appliquée(s) : ${manque.join(', ')}. Exécutez les fichiers sql/migration_${manque.join('.sql, sql/migration_')}.sql dans SSMS.` }
       : { etat: 'ok', detail: 'Toutes les mises à jour (migrations 02 à 14) sont appliquées.' };
   });

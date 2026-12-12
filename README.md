@@ -221,3 +221,15 @@ Les taux viennent des règles de la **convention collective** (Paramètres > Con
 - **Allocation de congé** (Congés > bouton « Allocation… » sur un congé annuel approuvé) : salaire moyen des 12 derniers bulletins × jours / 24 ; le salaire habituel étant maintenu, seul le **complément** est ajouté à la paie (rubrique COMPL_CONGE).
 - **Départ** (Employés > Actions > « Départ / solde de tout compte… ») : indemnité compensatrice de congés, préavis non effectué à la demande de l'employeur, indemnité de licenciement (tranches par année, fractions au mois près ; supplément économique), départ à la retraite (tranches + prime), décès (+ frais funéraires), fin de CDD (7 % du brut perçu). Faute lourde : seuls les congés.
   Boutons : **reçu pour solde de tout compte** (PDF), **certificat de travail** (PDF), **report dans la paie du mois de sortie** (variables + date de sortie ; recalculer ensuite l'employé, la régularisation IR de sortie s'applique).
+
+## 23. Comptabilité Sage 100, analytique, provision congés, contrats et ayants droit
+
+Migration `sql/migration_20.sql`.
+
+- **Export Sage 100** (Comptabilité > Écritures, bouton « Exporter pour Sage 100 ») : fichier texte, une écriture par ligne, champs séparés par « ; », sans en-tête, encodage Windows :
+  `Code journal ; Date (JJMMAA) ; N° pièce ; N° compte général ; Libellé ; Débit ; Crédit ; Section analytique`.
+  Dans Sage 100 : Structure > Formats import/export paramétrables > nouveau format « Écritures comptables », type délimité, séparateur « ; », champs dans cet ordre (montants sans décimale) ; puis Fichier > Import > Format paramétrable.
+- **Analytique** : case « Ventiler les charges par service » ; la section est le code du service (Département) de chaque salarié. Les charges (classe 6) sont réparties par section, les comptes de tiers restent globaux ; l'écriture reste équilibrée. Valable pour l'affichage, le CSV et Sage.
+- **Provision pour congés payés** (Comptabilité > Provision congés payés) : jours restants × salaire moyen / 24 par salarié, charges patronales au taux moyen des 12 derniers mois ; écriture 6611/4282 et 6641/4386 (comptes modifiables), export CSV ou Sage.
+- **Contrats** : terme du CDD et fin de la période d'essai sur la fiche ; l'accueil signale les CDD à échéance sous 30 jours et les fins d'essai sous 15 jours.
+- **Ayants droit** (Employés > Actions > « Ayants droit… ») : conjoint(e), enfants avec date de naissance et âge ; écart signalé avec le nombre d'enfants de la fiche (qui détermine les parts).

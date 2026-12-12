@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const CHANNELS = new Set([
   'auth:status', 'auth:createAdmin', 'auth:login', 'auth:logout', 'auth:changePassword',
-  'paie:controles', 'fin:calcul', 'fin:reporter', 'fin:pdf', 'conge:allocation', 'conge:allocationReporter', 'paie:validation', 'paie:valider', 'paie:rejeter', 'backup:auto', 'backup:autoSave', 'backup:autoRun', 'backup:cleCreer', 'backup:cleSupprimer', 'decl:1024', 'decl:1024Save', 'auth:verify2fa', 'auth:totpStart', 'auth:totpConfirm', 'auth:totpStatus', 'auth:totpNewCodes', 'auth:totpDisable', 'users:reset2fa',
+  'paie:controles', 'ayant:list', 'ayant:save', 'ayant:delete', 'emp:echeances', 'compta:sage', 'compta:provision', 'compta:provisionExport', 'fin:calcul', 'fin:reporter', 'fin:pdf', 'conge:allocation', 'conge:allocationReporter', 'paie:validation', 'paie:valider', 'paie:rejeter', 'backup:auto', 'backup:autoSave', 'backup:autoRun', 'backup:cleCreer', 'backup:cleSupprimer', 'decl:1024', 'decl:1024Save', 'auth:verify2fa', 'auth:totpStart', 'auth:totpConfirm', 'auth:totpStatus', 'auth:totpNewCodes', 'auth:totpDisable', 'users:reset2fa',
   'emp:list', 'emp:get', 'emp:save', 'emp:deactivate', 'emp:parts',
   'rub:list', 'rub:all', 'rub:save', 'emprub:list', 'emprub:save', 'emprub:close', 'emprub:delete',
   'per:get', 'per:open', 'per:close', 'per:archive', 'per:ouverte', 'per:reopen', 'var:list', 'var:save', 'var:delete', 'pres:list', 'pres:save', 'pres:delete', 'cumul:list', 'cumul:save', 'cumul:delete', 'cumul:import',

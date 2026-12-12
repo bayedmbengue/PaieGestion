@@ -71,14 +71,15 @@ function regrouperReversements(rows) {
 function regrouperParCompte(lignes, plan = {}) {
   const acc = new Map();
   for (const l of lignes) {
-    const e = acc.get(l.compte) || { compte: l.compte, compteLibelle: l.compteLibelle || plan[l.compte] || '', debit: 0, credit: 0, libelles: [] };
+    const cle = l.section ? `${l.compte}|${l.section}` : l.compte;   // analytique : un compte par section
+    const e = acc.get(cle) || { compte: l.compte, section: l.section || '', compteLibelle: l.compteLibelle || plan[l.compte] || '', debit: 0, credit: 0, libelles: [] };
     e.debit = r2(e.debit + Number(l.debit || 0)); e.credit = r2(e.credit + Number(l.credit || 0));
     if (!e.libelles.includes(l.libelle)) e.libelles.push(l.libelle);
-    acc.set(l.compte, e);
+    acc.set(cle, e);
   }
   const out = [...acc.values()].map((e) => {
     const solde = r2(e.debit - e.credit);
-    return { compte: e.compte, compteLibelle: e.compteLibelle, libelle: e.compteLibelle || e.libelles[0] || e.compte, libelles: e.libelles,
+    return { compte: e.compte, section: e.section, compteLibelle: e.compteLibelle, libelle: e.compteLibelle || e.libelles[0] || e.compte, libelles: e.libelles,
       debit: solde > 0 ? solde : 0, credit: solde < 0 ? -solde : 0 };
   }).filter((e) => e.debit || e.credit)
     .sort((a, b) => (b.debit > 0) - (a.debit > 0) || a.compte.localeCompare(b.compte));
@@ -93,7 +94,7 @@ function cumulerEcritures(liste) {
   const sansCompte = new Set();
   for (const e of liste) {
     for (const l of e.lignes) {
-      const k = `${l.compte}|${l.libelle}`;
+      const k = `${l.compte}|${l.libelle}|${l.section || ''}`;
       const x = acc.get(k) || { ...l, debit: 0, credit: 0 };
       x.debit = r2(x.debit + l.debit); x.credit = r2(x.credit + l.credit);
       acc.set(k, x);
