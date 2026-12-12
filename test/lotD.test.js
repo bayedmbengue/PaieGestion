@@ -1,4 +1,4 @@
-// Lot D : ventilation analytique, export Sage 100, provision pour congés payés, ayants droit, échéances
+// Lot D : ventilation analytique, provision pour congés payés, ayants droit, échéances
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ce = require('../src/main/comptaExport');
@@ -42,19 +42,6 @@ test('analytique : charges ventilées par service, tiers globaux, écriture équ
   const g = compta.regrouperParCompte(e.lignes);
   assert.equal(g.lignes.filter((x) => x.compte === '6611').length, 2);           // regroupement : un compte par section
   assert.ok(g.equilibre);
-});
-
-test('Sage 100 : une ligne par écriture, champs séparés par ;, date JJMMAA, montants entiers, encodage Windows', async () => {
-  const e = await ce.ecrituresAnalytiques(dbCompta, 12);
-  const buf = ce.versSage(e);
-  const lignes = buf.toString('latin1').trim().split('\r\n');
-  assert.equal(lignes.length, e.lignes.length);
-  const c = lignes.find((x) => x.includes(';6611;') && x.endsWith(';CRED')).split(';');
-  assert.deepEqual(c, ['OD', '311226', 'PAIE-2026-12', '6611', 'Salaire de base', '800000', '', 'CRED']);
-  assert.ok(lignes.every((x) => x.split(';').length === 8));
-  const accents = ce.ansi('Rémunérations dues — cœur «net»');
-  assert.equal(accents.toString('latin1'), 'Rémunérations dues - coeur "net"');
-  assert.equal(accents.length, 'Rémunérations dues - coeur "net"'.length);           // un octet par caractère
 });
 
 test('provision pour congés : jours × salaire moyen / 24, charges au taux moyen, écriture équilibrée', async () => {

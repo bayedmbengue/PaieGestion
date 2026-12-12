@@ -1,15 +1,11 @@
 'use strict';
 /**
- * Comptabilité : ventilation analytique et export vers Sage 100.
+ * Comptabilité : ventilation analytique et provision pour congés payés.
  *
  * Analytique : la section d'un salarié est le code de son service (Département). Les charges (comptes de classe 6)
  * sont ventilées par section ; les comptes de tiers (42, 43, 44…) restent globaux. L'écriture reste équilibrée
  * (chaque section est équilibrée par construction).
- *
- * Sage 100 : import par « format paramétrable » (Structure > Formats import/export paramétrables), fichier texte
- * séparé par des points-virgules, une ligne par écriture, sans ligne d'en-tête, dans cet ordre :
- *   Code journal ; Date (JJMMAA) ; N° de pièce ; N° compte général ; Libellé écriture ; Débit ; Crédit ; Section analytique
- * Montants en FCFA sans décimale. Encodage Windows (ANSI), attendu par Sage.
+
  */
 const compta = require('./compta');
 
@@ -61,25 +57,6 @@ async function ecrituresAnalytiques(db, periodeId) {
     lignes, totalDebit, totalCredit, equilibre: Math.abs(totalDebit - totalCredit) < 0.005, sansCompte: [...sansCompte], analytique: true };
 }
 
-/** Texte compatible Windows-1252 (caractères hors de ce jeu remplacés). */
-function ansi(texte) {
-  const t = String(texte)
-    .replace(/[‘’]/g, "'").replace(/[“”«»]/g, '"').replace(/œ/g, 'oe').replace(/Œ/g, 'OE')
-    .replace(/[–—]/g, '-').replace(/[  ]/g, ' ');
-  return Buffer.from(t.replace(/[^\u0000-ÿ]/g, '?'), 'latin1');
-}
-
-/** Fichier pour le format paramétrable de Sage 100 (voir l'en-tête du module). */
-function versSage(e) {
-  const d = String(e.date || '').slice(0, 10);
-  const date = `${d.slice(8, 10)}${d.slice(5, 7)}${d.slice(2, 4)}`;
-  const champ = (s, n) => String(s == null ? '' : s).replace(/[;\r\n]/g, ' ').slice(0, n);
-  const montant = (x) => (x ? String(Math.round(Number(x))) : '');
-  const lignes = e.lignes.map((l) => [champ(e.journal, 6), date, champ(e.piece, 13), champ(l.compte, 13), champ(l.libelle, 35),
-    montant(l.debit), montant(l.credit), champ(l.section || '', 13)].join(';'));
-  return ansi(lignes.join('\r\n') + '\r\n');
-}
-
 /**
  * Provision pour congés payés à une date (clôture d'exercice) : pour chaque salarié actif,
  * solde de jours × salaire moyen des 12 derniers mois / (jours acquis par mois × 12), plus les charges patronales
@@ -122,4 +99,4 @@ async function provisionConges(db, date) {
     ecriture: { date: d, journal: params.CODE_JOURNAL || 'OD', piece: `PROVCP-${d.slice(0, 4)}`, lignes: ecriture } };
 }
 
-module.exports = { ecrituresAnalytiques, versSage, ansi, provisionConges };
+module.exports = { ecrituresAnalytiques, provisionConges };

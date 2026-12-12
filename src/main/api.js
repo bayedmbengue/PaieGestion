@@ -345,21 +345,12 @@ function registerApi(handle, E) {
   const csvNum = (n) => String(Number(n || 0)).replace('.', ',');
   const frDate = (iso) => String(iso).slice(0, 10).split('-').reverse().join('/');
 
-  handle('compta:sage', 'export', async (periodeId, opts) => {
-    const e = await repo.ecrituresOptions(db, Number(periodeId), opts || {});
-    if (e.vide) throw new Error('Aucun bulletin pour cette période.');
-    if (!e.equilibre) throw new Error("L'écriture n'est pas équilibrée : export Sage refusé.");
-    const name = `Sage_paie_${e.periode.Annee}-${e.cumul ? '01-' : ''}${String(e.periode.Mois).padStart(2, '0')}${e.regroupe ? '_par_compte' : ''}${e.analytique ? '_analytique' : ''}.txt`;
-    await repo.audit(db, E.user(), 'EXPORT', 'Comptabilite', Number(periodeId), name);
-    return E.saveFile(name, [{ name: 'Texte', extensions: ['txt'] }], require('./comptaExport').versSage(e));
-  });
   handle('compta:provision', 'export', (date) => require('./comptaExport').provisionConges(db, date));
-  handle('compta:provisionExport', 'export', async (date, format) => {
+  handle('compta:provisionExport', 'export', async (date) => {
     const ce = require('./comptaExport');
     const p = await ce.provisionConges(db, date);
-    const nom = `Provision_conges_${p.date}${format === 'sage' ? '.txt' : '.csv'}`;
+    const nom = `Provision_conges_${p.date}.csv`;
     await repo.audit(db, E.user(), 'EXPORT', 'Comptabilite', null, nom);
-    if (format === 'sage') return E.saveFile(nom, [{ name: 'Texte', extensions: ['txt'] }], ce.versSage(p.ecriture));
     const lines = [['Matricule', 'Salarié', 'Jours restants', 'Salaire moyen', 'Provision', 'Charges patronales'].map(csvCell).join(';')]
       .concat(p.lignes.map((l) => [l.matricule, l.nom, String(l.jours).replace('.', ','), csvNum(l.salaireMoyen), csvNum(l.provision), csvNum(l.charges)].map(csvCell).join(';')))
       .concat(['', ['Date', 'Journal', 'Pièce', 'Compte', 'Libellé', 'Débit', 'Crédit'].map(csvCell).join(';')])

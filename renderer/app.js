@@ -2245,7 +2245,7 @@ async function tabEcritures(periode) {
   const opts = { regroupe: state.comptaRegroupe === 'compte', cumul: state.comptaCumul === 'annee', analytique: !!state.comptaAnalytique };
   const e = await api('compta:ecritures', periode.Id, opts);
   if (e.vide) { body.innerHTML = '<p class="empty">Aucun bulletin pour cette période : calculez d\'abord la paie.</p>'; return; }
-  if (can('export')) $('#cbtn').innerHTML = '<button id="cx">Exporter (CSV)</button><button id="csage" class="p" title="Fichier à importer dans Sage 100 par un format paramétrable (voir l\'aide)">Exporter pour Sage 100</button>';
+  if (can('export')) $('#cbtn').innerHTML = '<button id="cx" class="p">Exporter les écritures (CSV)</button>';
   const moisTxt = e.cumul ? `Cumul de janvier à ${MOIS[periode.Mois - 1].toLowerCase()} ${periode.Annee} (${e.nbMois} mois)` : `${MOIS[periode.Mois - 1]} ${periode.Annee}`;
   body.innerHTML = `${e.sansCompte.length ? `<div class="banner"><b>${e.sansCompte.length} rubrique(s) sans compte attribué</b> (compte par défaut utilisé) : ${e.sansCompte.map(esc).join(' ; ')}. Attribuez-leur un compte dans « Comptes et paramètres ».</div>` : ''}
     <div class="bar">
@@ -2261,10 +2261,6 @@ async function tabEcritures(periode) {
   $('#cgrp').onchange = () => { state.comptaRegroupe = $('#cgrp').value; guard(tabEcritures)(periode); };
   $('#ccum').onchange = () => { state.comptaCumul = $('#ccum').value; guard(tabEcritures)(periode); };
   $('#cana').onchange = () => { state.comptaAnalytique = $('#cana').checked; guard(tabEcritures)(periode); };
-  if ($('#csage')) $('#csage').onclick = guard(async () => {
-    const r = await api('compta:sage', periode.Id, opts);
-    if (r.saved) toast('Fichier pour Sage 100 enregistré. Importez-le avec votre format paramétrable (colonnes : journal ; date JJMMAA ; pièce ; compte ; libellé ; débit ; crédit ; section).');
-  });
   if ($('#cx')) $('#cx').onclick = guard(async () => { const r = await api('compta:csv', periode.Id, opts); if (r.saved) toast('Fichier CSV enregistré.'); });
 }
 
@@ -2274,7 +2270,7 @@ async function tabProvision() {
   const p = await api('compta:provision', state.provDate);
   $('#tabc').innerHTML = `<div class="bar"><h2>Provision pour congés payés</h2>
       <label class="inl">au <input type="date" id="pvd" value="${esc(p.date)}"></label><span class="sp"></span>
-      ${can('export') ? '<button id="pvcsv">Exporter (CSV)</button><button id="pvsage" class="p">Exporter pour Sage 100</button>' : ''}</div>
+      ${can('export') ? '<button id="pvcsv" class="p">Exporter (CSV)</button>' : ''}</div>
     <p class="muted" style="margin:0 0 8px">Pour chaque salarié : jours de congé restants × salaire moyen des 12 derniers mois / ${p.joursParMois * 12}. Charges patronales estimées au taux moyen de la paie des 12 derniers mois : <b>${String(p.tauxCharges).replace('.', ',')} %</b>.</p>
     <div class="dcols2">
       <section class="dcard"><div class="dch"><h3>Écriture proposée — pièce ${esc(p.ecriture.piece)}</h3></div>
@@ -2288,8 +2284,7 @@ async function tabProvision() {
     ${p.lignes.map((l) => `<tr><td>${esc(l.matricule)}</td><td><b>${esc(l.nom)}</b></td><td class="n">${esc(String(l.jours).replace('.', ','))}</td><td class="n">${fmt(l.salaireMoyen)}</td><td class="n">${fmt(l.provision)}</td><td class="n">${fmt(l.charges)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Aucun solde de congés à cette date.</td></tr>'}
     ${p.lignes.length ? `<tr class="tot"><td colspan="4">Total</td><td class="n">${fmt(p.total)}</td><td class="n">${fmt(p.charges)}</td></tr>` : ''}</tbody></table></div>`;
   $('#pvd').onchange = () => { state.provDate = $('#pvd').value; guard(tabProvision)(); };
-  if ($('#pvcsv')) $('#pvcsv').onclick = guard(async () => { const r = await api('compta:provisionExport', p.date, 'csv'); if (r.saved) toast('Fichier CSV enregistré.'); });
-  if ($('#pvsage')) $('#pvsage').onclick = guard(async () => { const r = await api('compta:provisionExport', p.date, 'sage'); if (r.saved) toast('Fichier pour Sage 100 enregistré.'); });
+  if ($('#pvcsv')) $('#pvcsv').onclick = guard(async () => { const r = await api('compta:provisionExport', p.date); if (r.saved) toast('Fichier CSV enregistré.'); });
 }
 
 async function tabReverser(periode) {
