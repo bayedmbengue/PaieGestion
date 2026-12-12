@@ -95,6 +95,8 @@ test('diagnostic : chaque contrôle donne un état ; une erreur SQL n\'arrête p
       if (/OBJECT_ID\(N'paie\.RemboursementPret'/.test(sql)) return [{ t: 1, c: 1 }];
       if (/COL_LENGTH\(N'paie\.Rubrique', N'TauxDefaut'\)/.test(sql)) return [{ c: 9 }];
       if (/COL_LENGTH\(N'paie\.Employe', N'NombreEpouses'\)/.test(sql)) return [{ c: 1, v: 1, e: 1 }];
+      if (/Code = N'SMIG_MENSUEL'/.test(sql)) return [{ n: 1 }];
+      if (/Code IN \(N'SMIG_MENSUEL', N'PRORATA_JOURS'\)/.test(sql)) return [{ n: 2 }];
       if (/SELECT ConventionCode, PrimeAncienneteAuto FROM paie\.Entreprise/.test(sql)) return [{ ConventionCode: null, PrimeAncienneteAuto: false }];
       if (/ParametreLegal WHERE Verifie=0/.test(sql)) return [{ p: 3, i: 0, t: 6 }];
       if (/FROM paie\.ArchiveBulletin a JOIN/.test(sql)) return [];

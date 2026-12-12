@@ -191,3 +191,14 @@ Déclarations > État 1024 : au format de l'imprimé de la DGID.
 - **Une ligne par salarié** : matricule, type et n° de pièce, civilité, prénom, nom, adresse, nationalité (S/E), sexe, situation, enfants, épouses, parts, mois travaillés, salaire annuel (brut imposable hors avantages en nature), avantages en nature (rubrique AVANTAGE_NAT ou compte 6617), total brut imposable, IR, TRIMF, CFCE, indemnités pour frais d'emploi (part non imposable du brut).
 - Fiche employé : nationalité, type de pièce d'identité, nombre d'épouses (aussi dans l'import des employés).
 - Un avertissement s'affiche si les totaux par salarié et par mois ne concordent pas.
+
+## 20. Contrôles, journal technique et sauvegarde automatique
+
+Migration `sql/migration_17.sql` (paramètre légal SMIG_MENSUEL, 64 223 FCFA, à vérifier).
+
+- **Contrôles de la paie** (écran Paie mensuelle) : net à payer négatif = **bloquant** (clôture refusée) ; net nul et salaire de base inférieur au SMIG = alertes.
+- **Journal technique** : `%PROGRAMDATA%\PaieGestion\journaux\paiegestion-AAAA-MM-JJ.log` (démarrage, arrêt, erreurs, sauvegardes), conservé 30 jours. Aucune donnée de paie n'y est écrite.
+- **Sauvegarde automatique** (Paramètres > Sauvegarde) : chaque jour à l'heure choisie si PaieGestion est ouvert, sinon dès son prochain démarrage ; copie dans un second dossier (disque externe, partage) ; conservation réglable (3 copies gardées au moins) ; échec signalé dans « À traiter » à l'accueil.
+- **Chiffrement des copies** : « Créer la clé de chiffrement » télécharge un fichier de clé protégé par une phrase secrète (12 caractères au moins). Le serveur ne garde que la clé publique. Restauration d'une copie chiffrée :
+  `node scripts\dechiffrer-sauvegarde.js "copie.pgbk" "cle_sauvegarde_….pem"` puis restauration du `.bak` obtenu comme d'habitude.
+  Sans le fichier de clé ET la phrase, les copies chiffrées sont illisibles.

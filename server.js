@@ -11,12 +11,14 @@ const { Database } = require('./src/main/dbcore');
 const { openDatabase, cleanCfg } = require('./src/main/session');
 const { createWebHost } = require('./src/web/webhost');
 const pkg = require('./package.json');
+const journal = require('./src/main/journal');
 
 let host = null;
 let stopping = false;
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
+  journal.info(`Arrêt de PaieGestion (code ${code})`);
   try { if (host) await host.close(); } catch { /* arrêt */ }
   process.exit(code);
 }
@@ -46,6 +48,8 @@ function openBrowser(url) {
 const RESEAU = process.argv.includes('--reseau');
 
 (async () => {
+  journal.surveillerProcessus();
+  journal.info(`Démarrage de PaieGestion ${pkg.version}${RESEAU ? ' (mode réseau)' : ''} — Node ${process.version}`);
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
   if (RESEAU) {
@@ -68,10 +72,11 @@ const RESEAU = process.argv.includes('--reseau');
     openBrowser(`https://localhost:${port}/`);
     return;
   }
-  host = createWebHost({ config, Database, openDatabase, cleanCfg, version: pkg.version, onIdle: () => shutdown(0) });
+  host = createWebHost({ config, Database, openDatabase, cleanCfg, version: pkg.version, onIdle: () => { journal.info('Arrêt après inactivité'); shutdown(0); } });
   await host.init();
   const port = await host.listen();
   const url = `http://127.0.0.1:${port}/?k=${host.token}`;
   console.log('PaieGestion démarre… (ne fermez pas cette fenêtre tant que vous travaillez)');
+  if (journal.dossierJournaux()) console.log(`Journal technique : ${journal.dossierJournaux()}`);
   if (!openBrowser(url)) console.log('Aucun navigateur trouvé. Ouvrez cette adresse dans Edge ou Chrome :\n' + url);
-})().catch((err) => { console.error('Erreur au démarrage :', err.message); process.exit(1); });
+})().catch((err) => { journal.erreur('Erreur au démarrage', err); console.error('Erreur au démarrage :', err.message); process.exit(1); });

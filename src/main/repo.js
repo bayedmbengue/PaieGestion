@@ -519,6 +519,7 @@ async function cloturerPeriode(db, id, user) {
   await assertOuverte(db, id);
   const n = (await db.query('SELECT COUNT(*) AS n FROM paie.BulletinPaie WHERE PeriodeId=@id', { id }))[0].n;
   if (!n) throw new Error('Aucun bulletin à clôturer : calculez la paie avant de clôturer.');
+  await require('./controles').assertClotureAutorisee(db, id);
   await db.query('UPDATE paie.PeriodePaie SET Cloturee=1, DateCloture=SYSDATETIME() WHERE Id=@id', { id });
   await audit(db, user, 'CLOTURE', 'PeriodePaie', id, `${n} bulletins`);
 }

@@ -200,3 +200,6 @@ aside .subitem:focus-visible{outline:2px solid #DDF5EA;outline-offset:-2px}
 .menu-actions button:hover,.menu-actions button:focus-visible{background:#EEF6F2;outline:none}
 .menu-actions button.d{color:#B42318}.menu-actions button.d:hover{background:#FDECEC}
 .menu-actions button[disabled]{color:#9AA5A1;cursor:default;background:transparent}
+
+.banner.err{background:#FDECEC;border-color:#F3B4B4;color:#7A1C1C}
+ul.ctl{margin:6px 0 0;padding-left:18px}ul.ctl li{margin:2px 0}

@@ -472,6 +472,7 @@ async function pageAccueil() {
   const save = saveR.ok ? saveR.v : null;
   const aTraiter = [];
   if (save && save.aFaire && can('admin')) aTraiter.push(['#FDEFD9', '#D9822B', 'db', `<b>Sauvegarde</b> : ${save.derniere ? `la dernière date de ${save.jours} jour(s)` : 'aucune sauvegarde de la base'}`, 'Sauvegarder', 'backup']);
+  if (save && save.auto && save.auto.actif && save.auto.etat && !save.auto.etat.ok && can('admin')) aTraiter.push(['#FDE7E7', '#C0392B', 'db', `<b>Sauvegarde automatique en échec</b> le ${esc(fmtDate(save.auto.etat.date))}`, 'Voir', 'backup']);
   if (nonVerif) aTraiter.push(['#FDE7E7', '#C0392B', 'alert', `<b>${nonVerif} paramètre(s) légal(aux)</b> non vérifié(s) : bulletins indicatifs`, can('admin') ? 'Contrôler' : '', 'params']);
   if (attente.length) aTraiter.push(['#E3F4EC', '#087F5B', 'calendar', `<b>${attente.length} congé(s)</b> en attente de validation`, 'Traiter', 'conges']);
   if (absents.length) aTraiter.push(['#E3EEFB', '#2F6FB5', 'users', `<b>${absents.length} absent(s)</b> aujourd'hui : ${absents.slice(0, 2).map((c) => `${esc(c.Nom)} ${esc(c.Prenom)} (${esc(c.Type).toLowerCase()})`).join(', ')}${absents.length > 2 ? '…' : ''}`, 'Voir', 'conges']);
@@ -931,7 +932,7 @@ async function pagePaie() {
     <input id="annee" type="number" value="${state.annee}" min="2000" max="2100"><span id="statut"></span><span class="sp"></span>
     ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="exclus">Exclus du mois…</button><button id="ecarts">Écarts M-1</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
     <button id="acomptes">Acomptes</button>${can('export') ? '<button id="pdf">Bulletins PDF</button><button id="csv">Journal CSV</button>' : ''}</div>
-    <div id="exclban"></div>
+    <div id="exclban"></div><div id="ctlban"></div>
     <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th class="n">Brut</th><th class="n">Cotis. sal.</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Autres ret.</th><th class="n">Net à payer</th><th class="n">Charges pat.</th><th class="n">Coût employeur</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
   void yearOpts;
   $('#mois').onchange = () => { state.mois = Number($('#mois').value); guard(loadPaie)(); };
@@ -948,7 +949,10 @@ async function pagePaie() {
     // Contrôle avant clôture : écarts avec le mois précédent
     const ec = await api('rapport:data', 'ecarts', { annee: state.annee, mois: state.mois, seuil: 5 }).catch(() => null);
     const nEc = ec ? Number((ec.kpis[0] || {}).value) || 0 : 0;
-    const ctrl = nEc ? `<br><br><b>Contrôle : ${nEc} agent(s) avec un écart de net d'au moins 5 % par rapport au mois précédent.</b> Vérifiez-les avant de clôturer (bouton « Écarts M-1 »).` : '';
+    let ctrl = nEc ? `<br><br><b>Contrôle : ${nEc} agent(s) avec un écart de net d'au moins 5 % par rapport au mois précédent.</b> Vérifiez-les avant de clôturer (bouton « Écarts M-1 »).` : '';
+    const ct = await api('paie:controles', state.periode.Id).catch(() => null);
+    if (ct && ct.bloquants) return toast(`Clôture impossible : ${ct.bloquants} bulletin(s) à net négatif. Voir le bandeau « Contrôles » au-dessus du journal.`, 'err');
+    if (ct && ct.alertes) ctrl += `<br><br><b>${ct.alertes} alerte(s)</b> (net nul, salaire sous le SMIG) : voir le bandeau « Contrôles ».`;
     if (!(await confirmBox(`Clôturer ${MOIS[state.mois - 1]} ${state.annee} ? Les bulletins ne pourront plus être recalculés. Ils seront figés tels quels et la base sera sauvegardée.${ctrl}`, 'Clôturer', 'd', true))) return;
     const r = await api('per:close', state.periode.Id);
     toast(`Période clôturée : ${r.archive.count} bulletin(s) figé(s)${r.archive.version > 1 ? ` (version ${r.archive.version})` : ''}.`);
@@ -1083,6 +1087,10 @@ async function loadPaie() {
   $('#exclban').innerHTML = exclus.length ? `<div class="banner" style="margin:0 0 8px"><b>${exclus.length} employé(s) exclu(s) de ce mois</b> (pas de salaire, pas de bulletin) :
     ${exclus.map((x) => `${esc(x.Nom)} ${esc(x.Prenom)} <span class="muted">(${esc(x.Motif)})</span>`).join(' · ')}${estTravail && can('paie') ? ' — <a href="#" id="exclgo">gérer</a>' : ''}</div>` : '';
   if ($('#exclgo')) $('#exclgo').onclick = (ev) => { ev.preventDefault(); guard(openExclusions)(); };
+  // Contrôles de cohérence : net négatif (bloque la clôture), net nul, salaire sous le SMIG
+  const ct = state.periode && rows.length ? await api('paie:controles', state.periode.Id).catch(() => null) : null;
+  $('#ctlban').innerHTML = ct && ct.liste.length ? `<div class="banner ${ct.bloquants ? 'err' : ''}" style="margin:0 0 8px"><b>Contrôles : ${ct.bloquants ? `${ct.bloquants} bloquant(s)` : ''}${ct.bloquants && ct.alertes ? ', ' : ''}${ct.alertes ? `${ct.alertes} alerte(s)` : ''}</b>${ct.bloquants ? ' — la clôture est impossible tant qu\'ils ne sont pas corrigés' : ''}
+    <ul class="ctl">${ct.liste.slice(0, 8).map((x) => `<li><b>${esc(x.nom)}</b> <span class="muted">(${esc(x.matricule)})</span> : ${esc(x.message)}</li>`).join('')}${ct.liste.length > 8 ? `<li class="muted">… et ${ct.liste.length - 8} autre(s)</li>` : ''}</ul></div>` : '';
   const sum = (k) => rows.reduce((s, r) => s + Number(r[k]), 0);
   $('#tb').innerHTML = rows.length
     ? rows.map((r) => `<tr><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td><td class="n">${fmt(r.Brut)}</td><td class="n">${fmt(r.TotalCotisSalariales)}</td>
@@ -1860,6 +1868,7 @@ async function tabAudit() {
 // ───────────── Sauvegarde ─────────────
 async function tabSauvegarde() {
   const e = await api('backup:state');
+  const a = await api('backup:auto');
   const taille = (o) => (o == null ? '' : o > 1048576 ? `${(o / 1048576).toFixed(1).replace('.', ',')} Mo` : `${Math.round(o / 1024)} Ko`);
   const quand = (d) => `${fmtDate(d)} ${String(d).slice(11, 16)}`;
   $('#tabc').innerHTML = `<div class="bar"><h2>Sauvegarde de la base</h2><span class="sp"></span><button class="p" id="bkrun" ${e.dossier ? '' : 'disabled'}>Sauvegarder maintenant</button></div>
@@ -1874,11 +1883,56 @@ async function tabSauvegarde() {
         <p class="muted" style="margin:6px 0 0">Chaque fichier est vérifié par SQL Server juste après sa création.</p>
         ${e.derniere ? `<p style="margin:10px 0 0">Dernière sauvegarde : <b>${esc(quand(e.derniere.date))}</b> (${esc(e.derniere.motif)})</p>` : '<p style="margin:10px 0 0"><span class="badge warn">Aucune sauvegarde faite depuis PaieGestion</span></p>'}</section>
     </div>
+    <section class="dcard" style="margin-top:14px"><div class="dch"><h3>Sauvegarde automatique et copie hors serveur</h3>
+      ${a.etat ? `<span class="sp"></span><span class="badge ${a.etat.ok ? 'ok' : 'err'}">${a.etat.ok ? 'Dernière : réussie' : 'Dernière : en échec'} le ${esc(quand(a.etat.date))}</span>` : ''}</div>
+      ${a.etat && !a.etat.ok ? `<div class="banner err" style="margin:6px 0">${esc(a.etat.message || '')}</div>` : ''}
+      <form id="bkauto" class="grid two" novalidate>
+        <label class="f chk span2"><input type="checkbox" name="auto" ${a.auto ? 'checked' : ''}> <span>Sauvegarder automatiquement chaque jour</span></label>
+        ${inp('Heure de la sauvegarde', 'heure', a.heure, 'time')}
+        ${inp('Conserver les copies (jours)', 'conservation', a.conservation, 'number', 'min="7" max="3650"')}
+        <label class="f span2"><span>Dossier de copie (disque externe, partage d'un autre ordinateur…), vu depuis l'ordinateur où tourne PaieGestion</span><input name="copie" value="${esc(a.copie)}" placeholder="E:\\Copies PaieGestion  ou  \\\\autre-pc\\copies"></label>
+        <p class="muted span2" style="margin:0">La sauvegarde a lieu à l'heure choisie si PaieGestion est ouvert, sinon dès son prochain démarrage. Les 3 copies les plus récentes sont toujours gardées.</p>
+        <div class="span2" style="display:flex;gap:8px"><button type="submit" class="p">Enregistrer</button><button type="button" id="bkautorun" ${e.dossier ? '' : 'disabled'}>Sauvegarder et copier maintenant</button></div>
+      </form>
+      <div class="dch" style="margin-top:14px"><h3>Chiffrement des copies</h3><span class="sp"></span>${a.chiffrement ? `<span class="badge ok">Activé</span>` : '<span class="badge warn">Non activé</span>'}</div>
+      ${a.chiffrement
+        ? `<p style="margin:4px 0">Les copies sont chiffrées (.pgbk). Empreinte de la clé : <b>${esc(a.empreinteCle)}</b>. Pour restaurer une copie, il faut le fichier de clé et sa phrase secrète : <code>node scripts\\dechiffrer-sauvegarde.js "copie.pgbk" "clé.pem"</code>.</p>
+           <div style="display:flex;gap:8px"><button id="bkcle">Remplacer la clé…</button><button id="bkclesup" class="d">Désactiver le chiffrement</button></div>`
+        : `<p style="margin:4px 0">Sans chiffrement, quiconque récupère une copie peut lire les salaires, les comptes bancaires et les pièces d'identité. Créez une clé : le fichier de clé est téléchargé une seule fois ; gardez-le hors du serveur (clé USB au coffre) avec sa phrase secrète.</p>
+           <div><button id="bkcle" class="p">Créer la clé de chiffrement…</button></div>`}
+    </section>
     <div class="bar" style="margin-top:14px"><h2 style="font-size:15px">Sauvegardes récentes</h2></div>
     <div class="tw"><table><thead><tr><th>Date</th><th>Fichier</th><th class="n">Taille</th><th></th></tr></thead><tbody>
     ${e.historique.rows.map((h, i) => `<tr><td style="white-space:nowrap">${esc(quand(h.Date))}</td><td class="wrap">${esc(h.Fichier)}</td><td class="n">${esc(taille(h.Taille))}</td><td class="n"><button class="s" data-rest="${i}">Restaurer…</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">Aucune sauvegarde trouvée.</td></tr>'}
     </tbody></table></div>`;
   $('#bkf').onsubmit = guard(async (ev) => { ev.preventDefault(); await api('backup:setFolder', ev.target.dossier.value); toast('Dossier enregistré.'); tabSauvegarde(); });
+  $('#bkauto').onsubmit = guard(async (ev) => {
+    ev.preventDefault(); const f = ev.target;
+    await api('backup:autoSave', { auto: f.auto.checked, heure: f.heure.value, conservation: f.conservation.value, copie: f.copie.value });
+    toast('Réglages enregistrés.'); tabSauvegarde();
+  });
+  $('#bkautorun').onclick = guard(async () => {
+    const b = $('#bkautorun'); b.disabled = true; b.textContent = 'Sauvegarde et copie en cours…';
+    try { const r = await api('backup:autoRun'); if (r.ok) toast(r.copie ? `Sauvegarde copiée${r.chiffree ? ' et chiffrée' : ''} : ${r.copie}` : 'Base sauvegardée (aucun dossier de copie indiqué).'); else toast(r.message, 'err'); } finally { b.disabled = false; }
+    await tabSauvegarde();
+  });
+  $('#bkcle').onclick = guard(async () => {
+    openModal({ title: a.chiffrement ? 'Remplacer la clé de chiffrement' : 'Créer la clé de chiffrement', body: `
+      <p>Choisissez une <b>phrase secrète</b> d'au moins 12 caractères (par exemple quatre mots). Elle protège le fichier de clé qui va être téléchargé.</p>
+      <p class="banner" style="margin:8px 0"><b>Important :</b> sans ce fichier ET sans la phrase, les copies chiffrées sont <b>définitivement illisibles</b>. Gardez le fichier hors du serveur (clé USB au coffre) et la phrase en lieu sûr.${a.chiffrement ? ' Les copies déjà faites restent lisibles avec l\'ancienne clé : conservez-la aussi.' : ''}</p>
+      <form id="clef" class="grid" novalidate>${inp('Phrase secrète', 'p1', '', 'password', 'autocomplete="new-password"')}${inp('Répétez la phrase', 'p2', '', 'password', 'autocomplete="new-password"')}</form>`,
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Créer et télécharger la clé', cls: 'p', onClick: async () => {
+        const f = $('#clef');
+        if (f.p1.value.length < 12) { toast('La phrase doit faire au moins 12 caractères.', 'warn'); return false; }
+        if (f.p1.value !== f.p2.value) { toast('Les deux saisies sont différentes.', 'warn'); return false; }
+        const r = await api('backup:cleCreer', f.p1.value);
+        toast(`Clé créée (empreinte ${r.empreinte}). Rangez le fichier téléchargé en lieu sûr.`); tabSauvegarde(); return true;
+      } }] });
+  });
+  if ($('#bkclesup')) $('#bkclesup').onclick = guard(async () => {
+    if (!(await confirmBox('Désactiver le chiffrement ? Les prochaines copies seront en clair. Les copies déjà chiffrées restent lisibles avec la clé actuelle.', 'Désactiver', 'd'))) return;
+    await api('backup:cleSupprimer'); toast('Chiffrement désactivé.'); tabSauvegarde();
+  });
   $('#bkrun').onclick = guard(async () => {
     const b = $('#bkrun'); b.disabled = true; b.textContent = 'Sauvegarde en cours…';
     try { const r = await api('backup:run'); toast(`Base sauvegardée : ${r.fichier}`); } finally { b.disabled = false; b.textContent = 'Sauvegarder maintenant'; }

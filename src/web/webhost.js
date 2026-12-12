@@ -1,4 +1,5 @@
 'use strict';
+const journal = require('../main/journal');
 /**
  * Hôte « navigateur » : sert l'interface et les canaux de l'application.
  *  - Mode poste (par défaut) : écoute uniquement sur 127.0.0.1 ; jeton aléatoire par lancement (cookie HttpOnly
@@ -31,8 +32,9 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
   // (réduite, ordinateur verrouillé) : un délai court arrêtait le serveur en plein travail (« Failed to fetch »).
   onIdle = () => {}, idleMs = 3 * 60 * 60 * 1000, byeMs = 15000, firstPingMs = 120000, checkMs = 2000,
   // Mode réseau : { port, pfx (Buffer), passphrase, noms: [noms d'hôte supplémentaires] } ; null = mode poste
-  reseau = null, sessionMs = 12 * 60 * 60 * 1000 }) {
+  reseau = null, planifier = true, sessionMs = 12 * 60 * 60 * 1000 }) {
   let db = null;
+  let planificateur = null;
   // Sessions : mode poste = une seule ; mode réseau = une par navigateur (cookie « paies »)
   const als = new AsyncLocalStorage();
   const sessionPoste = { user: null };
@@ -69,7 +71,7 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
       if (h.perm) need(h.perm);
       return { ok: true, data: await h.fn(...(Array.isArray(args) ? args : [])) };
     } catch (err) {
-      if (!/Droits insuffisants|Session expirée/.test(err.message)) console.error(`[${channel}]`, err.message);
+      if (!/Droits insuffisants|Session expirée/.test(err.message)) { console.error(`[${channel}]`, err.message); journal.erreur(`[${channel}] ${err.message}`); }
       return { ok: false, error: friendlyError(err) };
     }
   }
@@ -79,6 +81,8 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
     if (!loaded) { setupState = { cfg: null, error: null }; return; }
     try { db = await openDatabase(loaded.cfg); setupState = { cfg: loaded.cfg, error: null }; }
     catch (err) { setupState = { cfg: loaded.cfg, error: err.message }; }
+    // sauvegarde automatique quotidienne (vérifiée toutes les 5 minutes ; pas pendant les tests automatiques)
+    if (planifier && !planificateur && !process.env.NODE_TEST_CONTEXT) planificateur = require('../main/sauvegardeAuto').demarrer(() => db);
   }
 
   // Réseau : la connexion SQL ne se configure que sur le serveur lui-même (première installation) ou par un administrateur
@@ -256,6 +260,7 @@ function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.
 
   async function close() {
     if (timer) clearInterval(timer);
+    if (planificateur) { planificateur.arreter(); planificateur = null; }
     if (server) await new Promise((r) => server.close(r));
     if (db) await db.close();
     db = null;

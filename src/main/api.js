@@ -354,6 +354,7 @@ function registerApi(handle, E) {
   // État 1024 : dates de versement, quittances, observations, ajustement et commissions (art. 185 CGI)
   handle('decl:1024', 'read', (annee) => require('./etat1024').saisies(db, Number(annee)));
   handle('decl:1024Save', 'paie', (annee, d) => require('./etat1024').enregistrer(db, Number(annee), d || {}, E.user(), repo.audit));
+  handle('paie:controles', 'read', (periodeId) => require('./controles').controlesPeriode(db, Number(periodeId)));
   handle('rapport:data', 'read', async (type, filters) => (await rapportsRepo.runReport(db, String(type || ''), filters || {})).report);
   handle('rapport:csv', 'export', async (type, filters) => {
     const { report } = await rapportsRepo.runReport(db, String(type || ''), filters || {});
@@ -434,7 +435,22 @@ function registerApi(handle, E) {
   handle('backup:setFolder', 'admin', (dossier) => sauvegarde.definirDossier(db, dossier, E.user()));
   handle('backup:run', 'admin', () => sauvegarde.sauvegarder(db, E.user(), 'manuelle'));
   handle('backup:restoreScript', 'admin', (fichier) => sauvegarde.scriptRestauration(db, fichier));
-  handle('backup:reminder', 'read', () => sauvegarde.rappel(db));
+  handle('backup:reminder', 'read', async () => {
+    const r = await sauvegarde.rappel(db);
+    try { const a = await require('./sauvegardeAuto').lireConfig(db); r.auto = { actif: a.auto, etat: a.etat }; } catch { /* réglage absent */ }
+    return r;
+  });
+  // Sauvegarde automatique, copie et chiffrement (src/main/sauvegardeAuto.js)
+  handle('backup:auto', 'admin', () => require('./sauvegardeAuto').lireConfig(db));
+  handle('backup:autoSave', 'admin', (d) => require('./sauvegardeAuto').enregistrerConfig(db, d || {}, E.user()));
+  handle('backup:autoRun', 'admin', () => require('./sauvegardeAuto').executer(db, E.user(), 'manuelle avec copie'));
+  handle('backup:cleCreer', 'admin', async (phrase) => {
+    const r = await require('./sauvegardeAuto').creerCle(db, phrase, E.user());
+    const nom = `cle_sauvegarde_${String(db.cfg.database || 'PaieGestion').replace(/[^A-Za-z0-9_-]/g, '_')}_${r.empreinte.slice(0, 4)}.pem`;
+    const f = await E.saveFile(nom, [{ name: 'Clé', extensions: ['pem'] }], r.clePrivee);
+    return { empreinte: r.empreinte, fichier: f };
+  });
+  handle('backup:cleSupprimer', 'admin', () => require('./sauvegardeAuto').supprimerCle(db, E.user()));
 
   // ── Diagnostic de l'installation (administrateur) et paramètres à faire valider
   handle('diag:run', 'admin', () => diagnostic.executer(db));
