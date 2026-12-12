@@ -223,7 +223,7 @@ async function queryConges(db, f) {
     if (!rateRow) throw new Error('Paramètre manquant : CONGE_JOURS_PAR_MOIS (Paramètres > Paramètres légaux).');
     const rate = Number(rateRow.Valeur);
     const rows = await db.query(`
-      SELECT e.Id AS EmployeId, e.Matricule, e.Nom, e.Prenom, e.DateEmbauche, e.SoldeCongesInitial, e.DateSoldeConges,
+      SELECT e.Id AS EmployeId, e.Matricule, e.Nom, e.Prenom, e.DateEmbauche, e.DateAnciennete, e.SoldeCongesInitial, e.DateSoldeConges,
              k.Categorie,
              ISNULL((SELECT SUM(c.NombreJours) FROM paie.Conge c JOIN paie.TypeConge t ON t.Id = c.TypeCongeId
                      WHERE c.EmployeId = e.Id AND t.Code = N'ANNUEL' AND c.Statut IN (N'APPROUVE', N'PRIS')
@@ -235,12 +235,17 @@ async function queryConges(db, f) {
         AND (@cat IS NULL OR k.Categorie = @cat)
       ORDER BY e.Nom, e.Prenom`,
     { d: f.dateFin, emp: f.employeId, cat: f.categorie });
+    let regleConge = null;
+    try { regleConge = (await require('./convention').enVigueur((t, x) => db.query(t, x), f.dateFin)).regles.CONGE || null; } catch (e) { regleConge = null; }
+    const conv = require('./convention');
     const soldes = rows.map((e) => {
       const depuis = e.DateSoldeConges || e.DateEmbauche;
+      const base = conges.calcSolde({ initial: e.SoldeCongesInitial, depuis, jusqu: f.dateFin, pris: e.Pris, joursParMois: rate });
+      const supp = regleConge ? conges.supplementsAnciennete(e.DateAnciennete || e.DateEmbauche, depuis, f.dateFin, (n) => conv.joursSupplementairesAnciennete(regleConge, n)) : 0;
       return {
         EmployeId: e.EmployeId, Matricule: e.Matricule, Nom: e.Nom, Prenom: e.Prenom, Categorie: e.Categorie || '',
         Depuis: depuis, Initial: Number(e.SoldeCongesInitial),
-        ...conges.calcSolde({ initial: e.SoldeCongesInitial, depuis, jusqu: f.dateFin, pris: e.Pris, joursParMois: rate }),
+        ...base, acquis: Math.round((base.acquis + supp) * 10) / 10, solde: Math.round((base.solde + supp) * 10) / 10,
       };
     });
     return { soldes };

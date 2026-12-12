@@ -372,6 +372,21 @@ function registerApi(handle, E) {
   handle('decl:1024', 'read', (annee) => require('./etat1024').saisies(db, Number(annee)));
   handle('decl:1024Save', 'paie', (annee, d) => require('./etat1024').enregistrer(db, Number(annee), d || {}, E.user(), repo.audit));
   handle('paie:controles', 'read', (periodeId) => require('./controles').controlesPeriode(db, Number(periodeId)));
+  // Fin de contrat et allocation de congé (src/main/indemnites.js)
+  const indem = require('./indemnites');
+  const lieuEnt = async () => { const e = await repo.getEntreprise(db); return { ent: e || {}, lieu: (e && e.Ville) || 'Dakar' }; };
+  handle('fin:calcul', 'paie', (o) => indem.soldeToutCompte(db, o || {}));
+  handle('fin:reporter', 'paie', async (o) => indem.reporterDansPaie(db, await indem.soldeToutCompte(db, o || {}), E.user()));
+  handle('fin:pdf', 'export', async (o, doc) => {
+    const s = await indem.soldeToutCompte(db, o || {});
+    const { ent, lieu } = await lieuEnt();
+    const cert = doc === 'certificat';
+    const nom = `${cert ? 'Certificat_travail' : 'Solde_tout_compte'}_${s.employe.matricule.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+    await repo.audit(db, E.user(), 'EXPORT_PDF', 'Employe', s.employe.id, nom);
+    return E.deliverPdf(cert ? indem.certificatHtml(s, ent, lieu) : indem.soldeHtml(s, ent, lieu), nom);
+  });
+  handle('conge:allocation', 'read', (o) => indem.allocationConge(db, { employeId: Number(o && o.employeId), jours: o && o.jours, date: o && o.date }));
+  handle('conge:allocationReporter', 'paie', async (o) => indem.reporterComplementConge(db, await indem.allocationConge(db, { employeId: Number(o && o.employeId), jours: o && o.jours, date: o && o.date }), E.user()));
   handle('rapport:data', 'read', async (type, filters) => (await rapportsRepo.runReport(db, String(type || ''), filters || {})).report);
   handle('rapport:csv', 'export', async (type, filters) => {
     const { report } = await rapportsRepo.runReport(db, String(type || ''), filters || {});

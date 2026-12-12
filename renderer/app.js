@@ -563,14 +563,17 @@ async function pageEmployes() {
   $('#page').innerHTML = `<div class="bar"><h2>Employés <span class="muted">(${rows.length})</span></h2>
     <input id="q" type="search" placeholder="Rechercher un nom, un matricule…"><span class="sp"></span>
     <button id="netbrut">Du net au brut</button>${can('write') ? '<button id="imp">Importer</button><button class="p" id="add">+ Nouvel employé</button>' : ''}</div>
-    <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Poste</th><th>Catégorie</th><th>Statut</th><th class="n">Parts</th><th>Embauche</th><th class="n">Salaire de base</th></tr></thead><tbody id="tb"></tbody></table></div>`;
+    <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th>Poste</th><th>Catégorie</th><th>Statut</th><th class="n">Parts</th><th>Embauche</th><th class="n">Salaire de base</th>${can('paie') ? '<th></th>' : ''}</tr></thead><tbody id="tb"></tbody></table></div>`;
   const draw = () => {
     const q = $('#q').value.toLowerCase();
     const list = rows.filter((r) => `${r.Matricule} ${r.Nom} ${r.Prenom} ${r.Poste || ''}`.toLowerCase().includes(q));
     $('#tb').innerHTML = list.map((r) => `<tr class="click" data-id="${r.Id}"><td>${esc(r.Matricule)}</td><td><b>${esc(r.Nom)}</b></td><td>${esc(r.Prenom)}</td>
       <td>${esc(r.Poste || '')}</td><td>${esc(r.Categorie || '')}${r.Echelon ? ' / ' + esc(r.Echelon) : ''}</td><td>${r.EstCadre ? 'Cadre' : 'Non-cadre'}</td><td class="n">${esc(String(r.NombreParts).replace('.', ','))}</td>
-      <td>${fmtDate(r.DateEmbauche)}</td><td class="n">${fmt(r.SalaireBase)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">Aucun employé. Cliquez sur « Nouvel employé » pour commencer.</td></tr>';
+      <td>${fmtDate(r.DateEmbauche)}</td><td class="n">${fmt(r.SalaireBase)}</td>${can('paie') ? `<td class="n acts"><button class="s" data-emod="${r.Id}">Modifier</button><button class="s" data-edep="${r.Id}">Départ / solde de tout compte…</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="10" class="empty">Aucun employé. Cliquez sur « Nouvel employé » pour commencer.</td></tr>';
     document.querySelectorAll('#tb tr[data-id]').forEach((tr) => { tr.onclick = () => guard(openEmploye)(Number(tr.dataset.id)); });
+    document.querySelectorAll('#tb [data-emod]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openEmploye)(Number(b.dataset.emod)); }; });
+    document.querySelectorAll('#tb [data-edep]').forEach((b) => { b.onclick = (ev) => { ev.stopPropagation(); guard(openDepart)(rows.find((x) => Number(x.Id) === Number(b.dataset.edep))); }; });
+    regrouperActions('#tb td.acts');
   };
   $('#q').oninput = draw; draw();
   if ($('#add')) $('#add').onclick = () => guard(openEmploye)(null);
@@ -931,6 +934,62 @@ function openNetBrut() {
     const parts = guard(async () => { const d = formData(f); f.parts.value = await api('emp:parts', { situation: d.situation, enfants: Number(d.enfants), conjointTravaille: d.conjointTravaille }); });
     ['situation', 'enfants', 'conjointTravaille'].forEach((n) => f[n].addEventListener('change', parts));
   } });
+}
+
+/** Allocation de congé d'un congé annuel : calcul et report du complément dans la paie. */
+async function openAllocation(c) {
+  const a = await api('conge:allocation', { employeId: c.EmployeId, jours: Number(c.NombreJours), date: String(c.DateDebut).slice(0, 10) });
+  openModal({
+    title: `Allocation de congé — ${c.Nom} ${c.Prenom}`,
+    body: `<p class="muted" style="margin-top:0">${esc(String(c.NombreJours).replace('.', ','))} jour(s) de congé à partir du ${fmtDate(c.DateDebut)}.</p>
+      <table class="mini"><tbody>
+        <tr><td>Salaire moyen des ${a.salaireMoyen.mois} derniers mois</td><td class="n">${fmt(a.salaireMoyen.moyenne)}</td></tr>
+        <tr><td>Allocation de congé (${a.jours} / ${a.joursAnnuels} d'un mois moyen)</td><td class="n"><b>${fmt(a.allocation)}</b></td></tr>
+        <tr><td>Salaire habituel maintenu pendant le congé (${fmt(a.salaireHabituel)} par mois)</td><td class="n">− ${fmt(a.salaireMaintenu)}</td></tr>
+        <tr class="tot"><td>Complément à verser</td><td class="n">${fmt(a.complement)}</td></tr></tbody></table>
+      <p class="muted">${a.complement ? 'Le complément s\'ajoute au salaire du mois (rubrique « Complément d\'allocation de congé »). Recalculez ensuite cet employé.' : 'Aucun complément : le salaire habituel maintenu couvre l\'allocation.'}</p>`,
+    buttons: [{ label: 'Fermer', onClick: () => true }].concat(a.complement && can('paie') ? [{ label: 'Ajouter à la paie du mois', cls: 'p', onClick: async () => {
+      await api('conge:allocationReporter', { employeId: c.EmployeId, jours: Number(c.NombreJours), date: String(c.DateDebut).slice(0, 10) });
+      toast('Complément ajouté aux variables du mois. Recalculez cet employé.'); return true;
+    } }] : []),
+  });
+}
+
+// ───────────── Départ : solde de tout compte et certificat de travail ─────────────
+const MOTIFS_DEPART = [['LICENCIEMENT', 'Licenciement'], ['LICENCIEMENT_ECO', 'Licenciement pour motif économique'], ['FAUTE_LOURDE', 'Licenciement pour faute lourde'],
+  ['DEMISSION', 'Démission'], ['FIN_CDD', 'Fin de CDD'], ['RETRAITE', 'Départ à la retraite'], ['DECES', 'Décès du travailleur'], ['RUPTURE_ESSAI', "Rupture pendant l'essai"]];
+async function openDepart(emp) {
+  if (!emp) return;
+  const opts = () => { const f = $('#depf'); return { employeId: emp.Id, dateSortie: f.dateSortie.value, motif: f.motif.value, preavis: f.preavis.value, joursConges: f.joursConges.value }; };
+  const rendre = async () => {
+    const zone = $('#depres'); zone.innerHTML = '<p class="muted">Calcul…</p>';
+    try {
+      const s = await api('fin:calcul', opts());
+      zone.innerHTML = `<p class="muted" style="margin:0 0 6px">Ancienneté : ${Math.floor(s.ancienneteMois / 12)} an(s) ${s.ancienneteMois % 12} mois · salaire moyen : <b>${fmt(s.salaireMoyen.moyenne)}</b> FCFA (${s.salaireMoyen.mois} mois) · congés restants : ${String(s.joursConges).replace('.', ',')} j · préavis : ${s.moisPreavis} mois${s.convention ? ` · ${esc(s.convention)}` : ''}</p>
+        <table class="mini"><tbody>${s.lignes.map((l) => `<tr><td>${esc(l.libelle)}</td><td class="muted">${esc(l.calcul)}</td><td class="n"><b>${fmt(l.montant)}</b></td></tr>`).join('') || '<tr><td colspan="3" class="muted">Aucune indemnité due.</td></tr>'}
+        <tr class="tot"><td colspan="2">Total des indemnités</td><td class="n">${fmt(s.total)}</td></tr></tbody></table>
+        ${s.notes.length ? `<ul class="ctl muted">${s.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`;
+    } catch (e) { zone.innerHTML = `<div class="banner err">${esc(e.message)}</div>`; }
+  };
+  openModal({
+    title: `Départ — ${emp.Nom} ${emp.Prenom}`, wide: true,
+    body: `<form id="depf" class="grid two" novalidate>
+      ${inp('Date de sortie', 'dateSortie', today(), 'date')}${sel('Motif', 'motif', MOTIFS_DEPART, 'LICENCIEMENT')}
+      ${sel('Préavis', 'preavis', [['DISPENSE_EMPLOYEUR', "Non effectué : dispense de l'employeur (indemnité due)"], ['EFFECTUE', 'Effectué (payé par les salaires)'], ['NON_EFFECTUE_SALARIE', "Non effectué à l'initiative du salarié"]], 'DISPENSE_EMPLOYEUR')}
+      ${inp('Jours de congé restants (vide = solde calculé)', 'joursConges', '', 'number', 'min="0" step="0.5"')}</form>
+      <div id="depres" style="margin-top:10px"></div>
+      <p class="muted" style="margin:8px 0 0">Taux tirés de la convention collective (Paramètres > Convention collective) et des paramètres légaux. Les montants sont à contrôler avant remise au salarié.</p>`,
+    buttons: [{ label: 'Fermer', onClick: () => true },
+      { label: 'Certificat de travail (PDF)', onClick: async () => { const r = await api('fin:pdf', opts(), 'certificat'); if (r && r.saved !== false) toast('Certificat de travail généré.'); return false; } },
+      { label: 'Reçu pour solde (PDF)', onClick: async () => { const r = await api('fin:pdf', opts(), 'solde'); if (r && r.saved !== false) toast('Reçu pour solde de tout compte généré.'); return false; } },
+      { label: 'Reporter dans la paie du mois', cls: 'p', onClick: async () => {
+        // confirmation en deux clics (une fenêtre de confirmation remplacerait celle-ci)
+        const b = [...document.querySelectorAll('.dlg .df button')].pop();
+        if (!b.dataset.ok) { b.dataset.ok = '1'; b.textContent = 'Confirmer : ajouter à la paie et enregistrer la sortie'; toast('Les indemnités seront ajoutées comme variables à la paie du mois de sortie, et la date de sortie enregistrée. Cliquez à nouveau pour confirmer.', 'warn'); return false; }
+        const r = await api('fin:reporter', opts()); toast(`${r.lignes} indemnité(s) reportée(s) dans la paie. Recalculez cet employé.`); return true;
+      } }],
+    onOpen: (root) => { const f = $('#depf', root); ['dateSortie', 'motif', 'preavis', 'joursConges'].forEach((n) => f[n].addEventListener('change', guard(rendre))); rendre(); },
+  });
 }
 
 // ───────────── Paie mensuelle ─────────────
@@ -2056,7 +2115,7 @@ async function tabDemandes() {
     ${rows.map((r) => `<tr><td><b>${esc(r.Nom)}</b> ${esc(r.Prenom)} <span class="muted">${esc(r.Matricule)}</span></td><td>${esc(r.Type)}${r.Remunere ? '' : ' <span class="badge err">non payé</span>'}</td>
       <td>${fmtDate(r.DateDebut)}</td><td>${fmtDate(r.DateFin)}</td><td class="n">${esc(String(r.NombreJours).replace('.', ','))}</td>
       <td><span class="badge ${STATUT_CLS[r.Statut] || ''}">${esc(STATUT_LABEL[r.Statut] || r.Statut)}</span></td>
-      <td class="n">${can('paie') && r.Statut === 'DEMANDE' ? `<button class="s p" data-ap="${r.Id}">Approuver</button> <button class="s d" data-rf="${r.Id}">Refuser</button> ` : ''}${can('paie') && r.Statut === 'APPROUVE' ? `<button class="s d" data-rf="${r.Id}">Annuler</button> ` : ''}${can('write') && r.Statut === 'DEMANDE' ? `<button class="s" data-md="${r.Id}">Modifier</button> ` : ''}${can('write') && (r.Statut === 'DEMANDE' || r.Statut === 'REFUSE') ? `<button class="s d" data-sp="${r.Id}">Supprimer</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Aucune demande pour ces critères.</td></tr>'}</tbody></table></div>`;
+      <td class="n">${can('paie') && r.Statut === 'DEMANDE' ? `<button class="s p" data-ap="${r.Id}">Approuver</button> <button class="s d" data-rf="${r.Id}">Refuser</button> ` : ''}${can('paie') && r.Statut === 'APPROUVE' ? `<button class="s d" data-rf="${r.Id}">Annuler</button> ` : ''}${r.TypeCode === 'ANNUEL' && (r.Statut === 'APPROUVE' || r.Statut === 'PRIS') ? `<button class="s" data-alloc="${r.Id}">Allocation…</button> ` : ''}${can('write') && r.Statut === 'DEMANDE' ? `<button class="s" data-md="${r.Id}">Modifier</button> ` : ''}${can('write') && (r.Statut === 'DEMANDE' || r.Statut === 'REFUSE') ? `<button class="s d" data-sp="${r.Id}">Supprimer</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Aucune demande pour ces critères.</td></tr>'}</tbody></table></div>`;
   $('#cg_an').onchange = () => { state.congeAnnee = Number($('#cg_an').value) || state.congeAnnee; guard(tabDemandes)(); };
   $('#cg_st').onchange = () => { state.congeStatut = $('#cg_st').value; guard(tabDemandes)(); };
   if ($('#cg_add')) $('#cg_add').onclick = guard(() => openConge(null));
@@ -2065,6 +2124,7 @@ async function tabDemandes() {
   action('data-rf', async (id) => { await api('conge:statut', id, 'REFUSE'); toast('Demande refusée / annulée.'); });
   action('data-sp', async (id) => { if (await confirmBox('Supprimer cette demande ?', 'Supprimer', 'd')) { await api('conge:delete', id); toast('Supprimée.'); } });
   document.querySelectorAll('[data-md]').forEach((b) => { b.onclick = guard(() => openConge(rows.find((r) => r.Id === Number(b.dataset.md)))); });
+  document.querySelectorAll('[data-alloc]').forEach((b) => { b.onclick = guard(() => openAllocation(rows.find((r) => Number(r.Id) === Number(b.dataset.alloc)))); });
 }
 
 async function openConge(r) {

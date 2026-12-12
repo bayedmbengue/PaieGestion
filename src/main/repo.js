@@ -1224,16 +1224,21 @@ async function paramConge(db, dateIso) {
 async function soldesAt(db, dateIso) {
   const rate = await paramConge(db, dateIso);
   const rows = await db.query(`
-    SELECT e.Id AS EmployeId, e.Matricule, e.Nom, e.Prenom, e.DateEmbauche, e.SoldeCongesInitial, e.DateSoldeConges,
+    SELECT e.Id AS EmployeId, e.Matricule, e.Nom, e.Prenom, e.DateEmbauche, e.DateAnciennete, e.SoldeCongesInitial, e.DateSoldeConges,
       ISNULL((SELECT SUM(c.NombreJours) FROM paie.Conge c JOIN paie.TypeConge t ON t.Id = c.TypeCongeId
               WHERE c.EmployeId = e.Id AND t.Code = N'ANNUEL' AND c.Statut IN (N'APPROUVE', N'PRIS')
                 AND c.DateDebut >= ISNULL(e.DateSoldeConges, e.DateEmbauche) AND c.DateDebut <= @d), 0) AS Pris
     FROM paie.Employe e WHERE e.Actif = 1 AND e.DateEmbauche <= @d ORDER BY e.Nom, e.Prenom`, { d: dateIso });
+  // Jours supplémentaires d'ancienneté (règle CONGE de la convention) : acquis à chaque anniversaire d'ancienneté
+  let regleConge = null;
+  try { regleConge = (await convention.enVigueur((t, x) => db.query(t, x), dateIso)).regles.CONGE || null; } catch (e) { regleConge = null; }
   return rows.map((e) => {
     const depuis = e.DateSoldeConges || e.DateEmbauche;
+    const base = conges.calcSolde({ initial: e.SoldeCongesInitial, depuis, jusqu: dateIso, pris: e.Pris, joursParMois: rate });
+    const supp = regleConge ? conges.supplementsAnciennete(e.DateAnciennete || e.DateEmbauche, depuis, dateIso, (n) => convention.joursSupplementairesAnciennete(regleConge, n)) : 0;
     return {
       EmployeId: e.EmployeId, Matricule: e.Matricule, Nom: e.Nom, Prenom: e.Prenom, Depuis: depuis, Initial: Number(e.SoldeCongesInitial),
-      ...conges.calcSolde({ initial: e.SoldeCongesInitial, depuis, jusqu: dateIso, pris: e.Pris, joursParMois: rate })
+      ...base, supplement: supp, acquis: Math.round((base.acquis + supp) * 10) / 10, solde: Math.round((base.solde + supp) * 10) / 10,
     };
   });
 }

@@ -211,3 +211,13 @@ Migration `sql/migration_18.sql`.
 - La personne qui a fait le **dernier calcul ne peut pas valider** (un administrateur peut valider la paie calculée par un autre).
 - Un nouveau calcul **annule** la validation (tracé). Le validateur peut **rejeter** avec un motif, affiché à l'écran Paie et sur l'accueil jusqu'au recalcul.
 - **Journal d'audit avant / après** : pour les fiches employés (banque, compte, salaire, contrat…), les affectations de rubriques, les rubriques, les paramètres légaux et barèmes, l'activation des utilisateurs, seuls les champs modifiés sont tracés (« Banque : CBAO → SGBS »).
+
+## 22. Congés payés et fin de contrat
+
+Migration `sql/migration_19.sql` (rubriques variables de congé et de fin de contrat ; paramètre FIN_CDD_PCT = 7 %, à vérifier).
+Les taux viennent des règles de la **convention collective** (Paramètres > Convention collective : CONGE, PREAVIS, LICENCIEMENT, RETRAITE, DECES) et des paramètres légaux : ils s'adaptent sans changer le programme (nouveau Code du travail, loi n° 2026-18).
+
+- **Soldes de congés** : les jours supplémentaires d'ancienneté de la convention (SFD : +1 j après 10 ans, +2 après 15…) sont acquis à chaque anniversaire.
+- **Allocation de congé** (Congés > bouton « Allocation… » sur un congé annuel approuvé) : salaire moyen des 12 derniers bulletins × jours / 24 ; le salaire habituel étant maintenu, seul le **complément** est ajouté à la paie (rubrique COMPL_CONGE).
+- **Départ** (Employés > Actions > « Départ / solde de tout compte… ») : indemnité compensatrice de congés, préavis non effectué à la demande de l'employeur, indemnité de licenciement (tranches par année, fractions au mois près ; supplément économique), départ à la retraite (tranches + prime), décès (+ frais funéraires), fin de CDD (7 % du brut perçu). Faute lourde : seuls les congés.
+  Boutons : **reçu pour solde de tout compte** (PDF), **certificat de travail** (PDF), **report dans la paie du mois de sortie** (variables + date de sortie ; recalculer ensuite l'employé, la régularisation IR de sortie s'applique).

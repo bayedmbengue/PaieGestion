@@ -37,4 +37,22 @@ function calcSolde({ initial, depuis, jusqu, pris, joursParMois }) {
   return { acquis, pris: p, solde: Math.round((acquis - p) * 10) / 10 };
 }
 
-module.exports = { joursOuvrables, joursDansPeriode, moisComplets, calcSolde };
+/**
+ * Jours supplémentaires d'ancienneté acquis entre `depuis` (exclu) et `jusqu` (inclus) : à chaque anniversaire de la date
+ * d'ancienneté, `joursPour(n)` jours s'ajoutent (n = années atteintes ce jour-là).
+ */
+function supplementsAnciennete(dateAnciennete, depuis, jusqu, joursPour) {
+  const a = String(dateAnciennete instanceof Date ? dateAnciennete.toISOString() : dateAnciennete || '').slice(0, 10);
+  const d = String(depuis instanceof Date ? depuis.toISOString() : depuis || '').slice(0, 10);
+  const j = String(jusqu || '').slice(0, 10);
+  if (!a || !j) return 0;
+  let total = 0;
+  for (let n = 1; n <= 60; n += 1) {
+    const anniv = `${Number(a.slice(0, 4)) + n}${a.slice(4)}`;
+    if (anniv > j) break;
+    if (anniv > d) total += Number(joursPour(n)) || 0;
+  }
+  return total;
+}
+
+module.exports = { joursOuvrables, joursDansPeriode, moisComplets, calcSolde, supplementsAnciennete };
