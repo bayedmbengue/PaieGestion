@@ -440,6 +440,22 @@ async function ensureSchema(db) {
       "Exécutez d'abord le script PaieGestion_schema.sql dans SSMS (base PaieGestion), puis relancez.");
   }
   await ensureMigration02(db);
+  // Reprise des cumuls de l'année (paie versée avant l'application) : table absente des anciens scripts d'installation
+  await db.batch(`
+IF OBJECT_ID(N'paie.CumulAnterieur', N'U') IS NULL
+CREATE TABLE paie.CumulAnterieur (
+  EmployeId      INT NOT NULL CONSTRAINT FK_CumulAnt_Employe REFERENCES paie.Employe(Id),
+  Annee          SMALLINT NOT NULL,
+  JusquAuMois    TINYINT NOT NULL CONSTRAINT CK_CumulAnt_Mois CHECK (JusquAuMois BETWEEN 1 AND 11),
+  NbMois         TINYINT NOT NULL,
+  BrutImposable  DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_BI DEFAULT 0,
+  BrutCfceTrimf  DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_BCT DEFAULT 0,
+  IrRetenu       DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_IR DEFAULT 0,
+  TrimfRetenu    DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_TRIMF DEFAULT 0,
+  Commentaire    NVARCHAR(200) NULL,
+  SaisiLe        DATETIME2 NOT NULL CONSTRAINT DF_CumulAnt_SaisiLe DEFAULT SYSDATETIME(),
+  CONSTRAINT PK_CumulAnterieur PRIMARY KEY (EmployeId, Annee)
+);`);
   await db.batch(IPM_SQL);
   await db.batch(`
 IF OBJECT_ID(N'paie.Entreprise', N'U') IS NULL
