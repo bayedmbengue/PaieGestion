@@ -202,3 +202,12 @@ Migration `sql/migration_17.sql` (paramètre légal SMIG_MENSUEL, 64 223 FCFA, �
 - **Chiffrement des copies** : « Créer la clé de chiffrement » télécharge un fichier de clé protégé par une phrase secrète (12 caractères au moins). Le serveur ne garde que la clé publique. Restauration d'une copie chiffrée :
   `node scripts\dechiffrer-sauvegarde.js "copie.pgbk" "cle_sauvegarde_….pem"` puis restauration du `.bak` obtenu comme d'habitude.
   Sans le fichier de clé ET la phrase, les copies chiffrées sont illisibles.
+
+## 21. Validation de la paie (séparation des tâches) et audit avant / après
+
+Migration `sql/migration_18.sql`.
+
+- **Rôle « Validateur de la paie »** (DAF, DG) : consulte et valide, ne saisit ni ne calcule. Dès qu'un utilisateur Validateur **actif** existe, la validation devient **obligatoire** : la clôture et l'export de l'ordre de virement sont refusés tant que la paie n'est pas validée.
+- La personne qui a fait le **dernier calcul ne peut pas valider** (un administrateur peut valider la paie calculée par un autre).
+- Un nouveau calcul **annule** la validation (tracé). Le validateur peut **rejeter** avec un motif, affiché à l'écran Paie et sur l'accueil jusqu'au recalcul.
+- **Journal d'audit avant / après** : pour les fiches employés (banque, compte, salaire, contrat…), les affectations de rubriques, les rubriques, les paramètres légaux et barèmes, l'activation des utilisateurs, seuls les champs modifiés sont tracés (« Banque : CBAO → SGBS »).

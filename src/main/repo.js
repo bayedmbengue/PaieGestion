@@ -1039,7 +1039,7 @@ async function saveEntreprise(db, d, user) {
 }
 
 // ───────────────────────── Utilisateurs ─────────────────────────
-const ROLES = ['ADMIN', 'GESTIONNAIRE', 'COMPTABLE', 'LECTEUR'];
+const ROLES = ['ADMIN', 'GESTIONNAIRE', 'VALIDATEUR', 'COMPTABLE', 'LECTEUR'];
 const needsAdmin = async (db) => (await db.query('SELECT COUNT(*) AS n FROM paie.Utilisateur'))[0].n === 0;
 const listUsers = (db) => db.query(`SELECT u.Id, u.Login, u.NomComplet, r.Code AS Role, u.Actif, u.DernierLogin, u.DoitChangerMdp, u.TotpActif
   FROM paie.Utilisateur u JOIN paie.Role r ON r.Id = u.RoleId ORDER BY u.Login`);
@@ -1137,7 +1137,7 @@ async function listAudit(db, f) {
     AND (@u IS NULL OR a.UtilisateurId = @u) AND (@a IS NULL OR a.Action = @a)
     AND (@t IS NULL OR a.Details LIKE @t OR a.Entite LIKE @t OR a.Action LIKE @t)`;
   const total = Number((await db.query(`SELECT COUNT(*) AS n FROM paie.JournalAudit a ${where}`, p))[0].n);
-  const rows = await db.query(`SELECT a.Id, a.DateAction, a.UtilisateurId, u.NomComplet AS Utilisateur, a.Action, a.Entite, a.EntiteId, a.Details
+  const rows = await db.query(`SELECT a.Id, a.DateAction, a.UtilisateurId, u.NomComplet AS Utilisateur, a.Action, a.Entite, a.EntiteId, a.Details, a.Avant, a.Apres
     FROM paie.JournalAudit a LEFT JOIN paie.Utilisateur u ON u.Id = a.UtilisateurId ${where}
     ORDER BY a.DateAction DESC, a.Id DESC OFFSET @off ROWS FETCH NEXT @n ROWS ONLY`, p);
   const actions = (await db.query('SELECT DISTINCT Action FROM paie.JournalAudit ORDER BY Action')).map((r) => r.Action);

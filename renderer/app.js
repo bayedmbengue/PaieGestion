@@ -7,10 +7,10 @@ const fmt = (n) => (n == null || n === '' ? '' : new Intl.NumberFormat('fr-FR', 
 const fmtDate = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '');
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 const PERMS = {
-  ADMIN: ['read', 'write', 'paie', 'export', 'admin'], GESTIONNAIRE: ['read', 'write', 'paie', 'export'],
-  COMPTABLE: ['read', 'export'], LECTEUR: ['read'],
+  ADMIN: ['read', 'write', 'paie', 'export', 'admin', 'valider'], GESTIONNAIRE: ['read', 'write', 'paie', 'export'],
+  VALIDATEUR: ['read', 'export', 'valider'], COMPTABLE: ['read', 'export'], LECTEUR: ['read'],
 };
-const ROLE_LABEL = { ADMIN: 'Administrateur', GESTIONNAIRE: 'Gestionnaire de paie', COMPTABLE: 'Comptable', LECTEUR: 'Lecture seule' };
+const ROLE_LABEL = { ADMIN: 'Administrateur', GESTIONNAIRE: 'Gestionnaire de paie', VALIDATEUR: 'Validateur de la paie', COMPTABLE: 'Comptable', LECTEUR: 'Lecture seule' };
 const today = () => new Date().toISOString().slice(0, 10);
 
 const state = {
@@ -314,6 +314,7 @@ const ICON_PATHS = {
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="M7 4v16l13-8z"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -476,6 +477,14 @@ async function pageAccueil() {
   if (nonVerif) aTraiter.push(['#FDE7E7', '#C0392B', 'alert', `<b>${nonVerif} paramètre(s) légal(aux)</b> non vérifié(s) : bulletins indicatifs`, can('admin') ? 'Contrôler' : '', 'params']);
   if (attente.length) aTraiter.push(['#E3F4EC', '#087F5B', 'calendar', `<b>${attente.length} congé(s)</b> en attente de validation`, 'Traiter', 'conges']);
   if (absents.length) aTraiter.push(['#E3EEFB', '#2F6FB5', 'users', `<b>${absents.length} absent(s)</b> aujourd'hui : ${absents.slice(0, 2).map((c) => `${esc(c.Nom)} ${esc(c.Prenom)} (${esc(c.Type).toLowerCase()})`).join(', ')}${absents.length > 2 ? '…' : ''}`, 'Voir', 'conges']);
+  if (per && rows.length && (can('valider') || can('paie'))) {
+    const va = await api('paie:validation', per.Id).catch(() => null);
+    const moiCalc = va && va.calculeePar && Number(va.calculeePar) === Number(state.user.id);
+    if (va && va.obligatoire && va.statut === 'A_VALIDER' && !va.cloturee) {
+      if (can('valider') && !moiCalc) aTraiter.unshift(['#FDEFD9', '#D9822B', 'check', `<b>Paie de ${esc(nomPer.toLowerCase())} à valider</b>${va.calculeeParNom ? ` (calculée par ${esc(va.calculeeParNom)})` : ''}`, 'Valider', 'paie']);
+      else if (va.rejet && can('paie')) aTraiter.unshift(['#FDE7E7', '#C0392B', 'alert', `<b>Paie rejetée</b> par ${esc(va.rejet.par || '—')} : ${esc(va.rejet.motif)}`, 'Corriger', 'paie']);
+    }
+  }
   const heure = now.getHours();
   const prenom = String(state.user.nom || '').trim().split(/\s+/)[0] || '';
   const dateCourte = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(now);
@@ -932,7 +941,7 @@ async function pagePaie() {
     <input id="annee" type="number" value="${state.annee}" min="2000" max="2100"><span id="statut"></span><span class="sp"></span>
     ${can('paie') ? '<button id="vars">Variables du mois</button><button id="cumuls">Reprise des cumuls</button><button class="p" id="calc">Calculer la paie</button><button id="calcsel">Calculer pour…</button><button id="exclus">Exclus du mois…</button><button id="ecarts">Écarts M-1</button><button id="close" class="d">Clôturer</button><button id="ouvrir" class="p" hidden>Ouvrir la période</button><button id="rouvrir" hidden>Rouvrir la période</button><button id="aller" hidden>Aller à la période ouverte</button>' : '<button id="vars">Variables du mois</button>'}
     <button id="acomptes">Acomptes</button>${can('export') ? '<button id="pdf">Bulletins PDF</button><button id="csv">Journal CSV</button>' : ''}</div>
-    <div id="exclban"></div><div id="ctlban"></div>
+    <div id="exclban"></div><div id="valban"></div><div id="ctlban"></div>
     <div class="tw"><table><thead><tr><th>Matricule</th><th>Nom</th><th>Prénom</th><th class="n">Brut</th><th class="n">Cotis. sal.</th><th class="n">IR</th><th class="n">TRIMF</th><th class="n">Autres ret.</th><th class="n">Net à payer</th><th class="n">Charges pat.</th><th class="n">Coût employeur</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>`;
   void yearOpts;
   $('#mois').onchange = () => { state.mois = Number($('#mois').value); guard(loadPaie)(); };
@@ -950,6 +959,7 @@ async function pagePaie() {
     const ec = await api('rapport:data', 'ecarts', { annee: state.annee, mois: state.mois, seuil: 5 }).catch(() => null);
     const nEc = ec ? Number((ec.kpis[0] || {}).value) || 0 : 0;
     let ctrl = nEc ? `<br><br><b>Contrôle : ${nEc} agent(s) avec un écart de net d'au moins 5 % par rapport au mois précédent.</b> Vérifiez-les avant de clôturer (bouton « Écarts M-1 »).` : '';
+    if (state.validation && state.validation.obligatoire && state.validation.statut !== 'VALIDEE') return toast('Clôture impossible : la paie doit d\'abord être validée par un validateur.', 'err');
     const ct = await api('paie:controles', state.periode.Id).catch(() => null);
     if (ct && ct.bloquants) return toast(`Clôture impossible : ${ct.bloquants} bulletin(s) à net négatif. Voir le bandeau « Contrôles » au-dessus du journal.`, 'err');
     if (ct && ct.alertes) ctrl += `<br><br><b>${ct.alertes} alerte(s)</b> (net nul, salaire sous le SMIG) : voir le bandeau « Contrôles ».`;
@@ -1087,6 +1097,30 @@ async function loadPaie() {
   $('#exclban').innerHTML = exclus.length ? `<div class="banner" style="margin:0 0 8px"><b>${exclus.length} employé(s) exclu(s) de ce mois</b> (pas de salaire, pas de bulletin) :
     ${exclus.map((x) => `${esc(x.Nom)} ${esc(x.Prenom)} <span class="muted">(${esc(x.Motif)})</span>`).join(' · ')}${estTravail && can('paie') ? ' — <a href="#" id="exclgo">gérer</a>' : ''}</div>` : '';
   if ($('#exclgo')) $('#exclgo').onclick = (ev) => { ev.preventDefault(); guard(openExclusions)(); };
+  // Validation par une seconde personne (obligatoire dès qu'un utilisateur Validateur actif existe)
+  const va = state.periode && rows.length ? await api('paie:validation', state.periode.Id).catch(() => null) : null;
+  state.validation = va;
+  const quandV = (d) => (d ? `${fmtDate(d)} à ${String(d).slice(11, 16)}` : '');
+  let vh = '';
+  if (va && va.obligatoire && !va.cloturee) {
+    const moiCalc = va.calculeePar && state.user && Number(va.calculeePar) === Number(state.user.id);
+    if (va.statut === 'VALIDEE') vh = `<div class="banner ok" style="margin:0 0 8px"><b>Paie validée</b> par ${esc(va.valideeParNom || '—')} le ${esc(quandV(va.valideeLe))}. Elle peut être clôturée et l'ordre de virement exporté.</div>`;
+    else {
+      vh = `<div class="banner" style="margin:0 0 8px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span><b>Paie à valider</b>${va.calculeeParNom ? ` — calculée par ${esc(va.calculeeParNom)} le ${esc(quandV(va.calculeeLe))}` : ''}. La clôture et l'ordre de virement attendent la validation.${va.rejet ? `<br><b>Rejetée</b> par ${esc(va.rejet.par || '—')} : « ${esc(va.rejet.motif)} »` : ''}</span>
+        ${can('valider') && !moiCalc ? '<span class="sp"></span><button id="valrej">Rejeter…</button><button class="p" id="valok">Valider la paie</button>' : can('valider') && moiCalc ? '<span class="sp"></span><span class="muted">Vous avez calculé cette paie : un autre validateur doit la valider.</span>' : ''}</div>`;
+    }
+  } else if (va && !va.obligatoire && can('admin') && !va.cloturee) {
+    vh = '<p class="muted" style="margin:0 0 8px">Validation par une seconde personne non activée : elle le devient dès qu\'un utilisateur de rôle « Validateur de la paie » est créé (Paramètres &gt; Utilisateurs).</p>';
+  }
+  $('#valban').innerHTML = vh;
+  if ($('#valok')) $('#valok').onclick = guard(async () => {
+    if (!(await confirmBox(`Valider la paie de ${MOIS[state.mois - 1]} ${state.annee} (${va.nbBulletins} bulletins) ? Vous attestez l'avoir contrôlée.`, 'Valider', 'p'))) return;
+    await api('paie:valider', state.periode.Id); toast('Paie validée.'); await loadPaie();
+  });
+  if ($('#valrej')) $('#valrej').onclick = guard(async () => {
+    openModal({ title: 'Rejeter la paie', body: '<p>Indiquez ce qui doit être corrigé. Le motif sera affiché à la personne qui calcule la paie.</p><form id="rejf" class="grid" novalidate><label class="f"><span>Motif</span><textarea name="motif" rows="3" maxlength="500"></textarea></label></form>',
+      buttons: [{ label: 'Annuler', onClick: () => true }, { label: 'Rejeter', cls: 'd', onClick: async () => { await api('paie:rejeter', state.periode.Id, $('#rejf').motif.value); toast('Paie rejetée : le motif est affiché sur l\'écran Paie.'); await loadPaie(); return true; } }] });
+  });
   // Contrôles de cohérence : net négatif (bloque la clôture), net nul, salaire sous le SMIG
   const ct = state.periode && rows.length ? await api('paie:controles', state.periode.Id).catch(() => null) : null;
   $('#ctlban').innerHTML = ct && ct.liste.length ? `<div class="banner ${ct.bloquants ? 'err' : ''}" style="margin:0 0 8px"><b>Contrôles : ${ct.bloquants ? `${ct.bloquants} bloquant(s)` : ''}${ct.bloquants && ct.alertes ? ', ' : ''}${ct.alertes ? `${ct.alertes} alerte(s)` : ''}</b>${ct.bloquants ? ' — la clôture est impossible tant qu\'ils ne sont pas corrigés' : ''}
@@ -1832,6 +1866,7 @@ async function tabUsers() {
 const ACTION_LABEL = {
   CONNEXION: 'Connexion', ECHEC_CONNEXION: 'Échec de connexion', CONNEXION_BLOQUEE: 'Connexion bloquée', DEBLOCAGE: 'Déblocage',
   CREATION: 'Création', MODIFICATION: 'Modification', SUPPRESSION: 'Suppression', DESACTIVATION: 'Désactivation',
+  MODIFICATION_DETAIL: 'Modification (avant → après)', VALIDATION: 'Validation de la paie', REJET_PAIE: 'Rejet de la paie', ANNULATION_VALIDATION: 'Validation annulée',
   CLOTURE: 'Clôture', REOUVERTURE: 'Réouverture', ARCHIVAGE: 'Archivage', CALCUL: 'Calcul',
   REINIT_MDP: 'Réinitialisation du mot de passe', ACTIVATION_2FA: 'Activation de la double authentification', DESACTIVATION_2FA: 'Désactivation de la double authentification',
   REINITIALISATION_2FA: 'Réinitialisation de la double authentification', CODES_SECOURS_2FA: 'Nouveaux codes de secours', EXCLUSION: 'Exclusion du mois', REINTEGRATION: 'Réintégration',
@@ -1839,6 +1874,14 @@ const ACTION_LABEL = {
   EXPORT_PDF: 'Export PDF', EXPORT_COMPTA: 'Export comptable', EXPORT_AUDIT: "Export du journal d'audit",
   SAUVEGARDE: 'Sauvegarde', ECHEC_SAUVEGARDE: 'Échec de sauvegarde',
 };
+/** Valeurs avant / après d'une modification détaillée : « Banque : CBAO → SGBS ». */
+function diffAudit(avant, apres) {
+  let a; let b;
+  try { a = JSON.parse(avant); b = JSON.parse(apres); } catch { return esc(String(apres)); }
+  const v = (x) => (x === null || x === undefined ? '<span class="muted">vide</span>' : esc(typeof x === 'number' ? fmt(x) : String(x)));
+  return Object.keys(b).map((k) => `<div><b>${esc(k)}</b> : ${v(a[k])} → ${v(b[k])}</div>`).join('');
+}
+
 async function tabAudit() {
   const f = state.auditF || (state.auditF = { du: '', au: '', utilisateurId: '', action: '', texte: '', page: 1 });
   const [r, users] = await Promise.all([api('audit:list', f), api('users:list')]);
@@ -1855,7 +1898,7 @@ async function tabAudit() {
     <div class="tw"><table><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Objet</th><th>Détails</th></tr></thead><tbody>
     ${r.rows.map((x) => `<tr><td style="white-space:nowrap">${esc(fmtDate(x.DateAction))} ${esc(String(x.DateAction).slice(11, 19))}</td><td>${esc(x.Utilisateur || '—')}</td>
       <td>${alerte(x.Action) ? `<span class="badge warn">${esc(ACTION_LABEL[x.Action] || x.Action)}</span>` : esc(ACTION_LABEL[x.Action] || x.Action)}</td>
-      <td>${esc(x.Entite)}${x.EntiteId != null ? ` <span class="muted">n° ${esc(x.EntiteId)}</span>` : ''}</td><td class="wrap">${esc(x.Details || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune action pour ces critères.</td></tr>'}
+      <td>${esc(x.Entite)}${x.EntiteId != null ? ` <span class="muted">n° ${esc(x.EntiteId)}</span>` : ''}</td><td class="wrap">${x.Avant && x.Apres ? diffAudit(x.Avant, x.Apres) : esc(x.Details || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Aucune action pour ces critères.</td></tr>'}
     </tbody></table></div>
     <div class="bar pager"><span class="sp"></span><button id="aprev" ${r.page <= 1 ? 'disabled' : ''}>‹ Précédent</button><span class="muted">Page ${r.page} / ${pages}</span><button id="anext" ${r.page >= pages ? 'disabled' : ''}>Suivant ›</button></div>`;
   $('#af').onsubmit = (ev) => { ev.preventDefault(); state.auditF = { ...formData(ev.target), page: 1 }; guard(tabAudit)(); };

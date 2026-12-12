@@ -203,3 +203,4 @@ aside .subitem:focus-visible{outline:2px solid #DDF5EA;outline-offset:-2px}
 
 .banner.err{background:#FDECEC;border-color:#F3B4B4;color:#7A1C1C}
 ul.ctl{margin:6px 0 0;padding-left:18px}ul.ctl li{margin:2px 0}
+.banner.ok{background:#E6F4EE;color:#0B5D40}

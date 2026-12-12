@@ -24,14 +24,18 @@ const rapportsRepo = require('./rapportsRepo');
 const { reportToCsv, reportToHtml } = require('./rapports');
 
 const PERMS = {
-  ADMIN: ['read', 'write', 'paie', 'export', 'admin'],
+  ADMIN: ['read', 'write', 'paie', 'export', 'admin', 'valider'],
   GESTIONNAIRE: ['read', 'write', 'paie', 'export'],
+  VALIDATEUR: ['read', 'export', 'valider'],     // valide la paie calculée par un autre ; ne saisit ni ne calcule
   COMPTABLE: ['read', 'export'],
   LECTEUR: ['read'],
 };
 const MDP_A_CHANGER = 'Changement de mot de passe obligatoire : choisissez un nouveau mot de passe pour continuer.';
 const DFA_A_ACTIVER = 'Double authentification obligatoire pour les administrateurs : activez-la pour continuer.';
 const totp = require('./totp');
+const validation = require('./validation');
+const auditDiff = require('./auditDiff');
+const journal = require('./journal');
 // Double authentification retirée à la demande de l'administrateur (décembre 2026) : connexion par mot de passe seul.
 // Le code reste en place ; repasser à true pour la rétablir.
 const DEUX_FACTEURS = false;
@@ -59,6 +63,9 @@ const DUMMY = hashPassword('dummy-password-for-timing');
 function registerApi(handle, E) {
   // « db » suit toujours la connexion courante de l'hôte (elle change si l'on reconfigure SQL Server)
   const db = new Proxy({}, { get: (_, k) => { const d = E.db(); const v = d[k]; return typeof v === 'function' ? v.bind(d) : v; } });
+  // Modifications sensibles : valeurs avant / après dans le journal d'audit (src/main/auditDiff.js)
+  const enregistrer = handle;
+  handle = (canal, perm, fn) => enregistrer(canal, perm, auditDiff.envelopper(canal, fn, () => db, () => E.user(), journal));
 
   // État propre à la session de connexion (navigateur : une par poste ; application de bureau : une seule)
   const localSes = {};
@@ -234,6 +241,7 @@ function registerApi(handle, E) {
   handle('per:get', 'read', (annee, mois) => repo.findPeriode(db, annee, mois));
   handle('per:open', 'paie', (annee, mois) => repo.getOrCreatePeriode(db, annee, mois));
   handle('per:close', 'paie', async (id) => {
+    await validation.assertValidee(db, Number(id), 'clôturer');
     const a = await archive.cloturerEtArchiver(db, Number(id), E.user());
     // Sauvegarde automatique après la clôture : un échec (droits, dossier) n'annule pas la clôture, il est signalé.
     let save = null;
@@ -254,7 +262,15 @@ function registerApi(handle, E) {
   handle('cumul:import', 'paie', (d) => repo.importCumuls(db, d, E.user()));
   handle('var:delete', 'paie', (id, periodeId) => repo.deleteVariable(db, Number(id), Number(periodeId), E.user()));
 
-  handle('paie:calculer', 'paie', (periodeId, employeIds) => repo.calculerPeriode(db, Number(periodeId), E.user(), Array.isArray(employeIds) ? employeIds : null));
+  handle('paie:calculer', 'paie', async (periodeId, employeIds) => {
+    const r = await repo.calculerPeriode(db, Number(periodeId), E.user(), Array.isArray(employeIds) ? employeIds : null);
+    await validation.apresCalcul(db, Number(periodeId), E.user());   // qui a calculé ; une validation antérieure est annulée
+    return r;
+  });
+  // Validation de la paie par une seconde personne (src/main/validation.js)
+  handle('paie:validation', 'read', async (periodeId) => ({ ...(await validation.etat(db, Number(periodeId))), rejet: await validation.dernierRejet(db, Number(periodeId)) }));
+  handle('paie:valider', 'valider', (periodeId) => validation.valider(db, Number(periodeId), E.user()));
+  handle('paie:rejeter', 'valider', (periodeId, motif) => validation.rejeter(db, Number(periodeId), motif, E.user()));
   handle('paie:journal', 'read', (periodeId) => repo.journal(db, Number(periodeId)));
   handle('paie:detail', 'read', async (periodeId, bulletinId) => {
     const d = await repo.getBulletins(db, Number(periodeId), Number(bulletinId));
@@ -340,6 +356,7 @@ function registerApi(handle, E) {
   });
 
   handle('compta:virements', 'export', async (periodeId) => {
+    await validation.assertValidee(db, Number(periodeId), "exporter l'ordre de virement");
     const per = (await db.query('SELECT Annee, Mois FROM paie.PeriodePaie WHERE Id=@id', { id: Number(periodeId) }))[0];
     const rows = await repo.virementsPeriode(db, Number(periodeId));
     if (!rows.length) throw new Error('Aucun bulletin pour cette période.');
