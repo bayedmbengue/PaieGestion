@@ -230,3 +230,10 @@ Migration `sql/migration_20.sql`.
 - **Provision pour congés payés** (Comptabilité > Provision congés payés) : jours restants × salaire moyen / 24 par salarié, charges patronales au taux moyen des 12 derniers mois ; écriture 6611/4282 et 6641/4386 (comptes modifiables), export CSV.
 - **Contrats** : terme du CDD et fin de la période d'essai sur la fiche ; l'accueil signale les CDD à échéance sous 30 jours et les fins d'essai sous 15 jours.
 - **Ayants droit** (Employés > Actions > « Ayants droit… ») : conjoint(e), enfants avec date de naissance et âge ; écart signalé avec le nombre d'enfants de la fiche (qui détermine les parts).
+
+
+## 24. Fin d'année, aide intégrée, tests sur SQL Server
+
+- **Fin d'année** (menu Paie, droit « paie ») : pour l'exercice choisi, liste ordonnée de ce qu'il reste à faire — douze paies clôturées, 13ème mois, quittances de l'état 1024, contrats échus, provision pour congés, paramètres légaux de l'année suivante, sauvegarde d'archive, ouverture de janvier. Chaque ligne ouvre la page où l'on agit ; l'assistant ne modifie rien.
+- **Aide** (menu Administration, tous les rôles) : fiches pratiques avec recherche. Le bouton « ? » de l'en-tête ouvre la fiche de la page en cours. Le contenu est dans `renderer/aide.js`.
+- **Test d'intégration sur un vrai SQL Server** : `scripts/test-sqlserver.js` crée une base jetable `PaieGestionTest`, y exécute `PaieGestion_schema.sql` et toutes les migrations, puis déroule un exercice complet (employés, calcul de deux mois, contrôles, validation, clôture, états, écritures, provision, solde de tout compte, audit). Il tourne automatiquement sur GitHub à chaque envoi (onglet *Actions*, SQL Server 2022). Pour le lancer sur un serveur de test : `set PG_SQL_SERVER=…` `set PG_SQL_USER=…` `set PG_SQL_PASSWORD=…` puis `node scripts\test-sqlserver.js` (le compte doit pouvoir créer une base ; **ne jamais viser la base de production**, le script supprime et recrée `PaieGestionTest`).

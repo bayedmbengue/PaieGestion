@@ -315,6 +315,8 @@ const ICON_PATHS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="M7 4v16l13-8z"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14"/><path d="M12 17h.01"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
@@ -329,9 +331,9 @@ const icon = (name, size = 18) => `<svg class="ico" width="${size}" height="${si
 const NAV = [
   { section: null, items: [['accueil', 'Accueil', 'home', 'read']] },
   { section: 'Personnel', items: [['employes', 'Employés', 'users', 'read'], ['conges', 'Congés & absences', 'calendar', 'read']] },
-  { section: 'Paie', items: [['paie', 'Paie mensuelle', 'wallet', 'read'], ['rubriques', 'Rubriques de paie', 'list', 'write']] },
+  { section: 'Paie', items: [['paie', 'Paie mensuelle', 'wallet', 'read'], ['rubriques', 'Rubriques de paie', 'list', 'write'], ['finannee', "Fin d'année", 'flag', 'paie']] },
   { section: 'Comptabilité & déclarations', items: [['compta', 'Comptabilité', 'book', 'export'], ['declarations', 'Déclarations', 'file', 'export'], ['rapports', 'Rapports', 'chart', 'read']] },
-  { section: 'Administration', items: [['params', 'Paramètres', 'settings', 'admin']] },
+  { section: 'Administration', items: [['params', 'Paramètres', 'settings', 'admin'], ['aide', 'Aide', 'help', 'read']] },
 ];
 const PAGES = NAV.flatMap((g) => g.items.map(([id, t, ic, perm]) => ({ id, t, ic, perm, section: g.section })));
 const visiblePages = () => PAGES.filter((p) => can(p.perm));
@@ -349,11 +351,13 @@ function showApp() {
       <div class="foot">${icon('db', 14)}<span>${esc(state.info.database)} · ${esc(state.info.server)}<br>Version ${esc(state.info.version)} · <a href="#" id="nouv">Nouveautés</a></span></div></aside>
     <div class="content"><header class="top"><div class="crumb" id="crumb"></div><span class="sp"></span>
       <button class="who" id="moi" title="Changer mon mot de passe"><span class="avatar">${esc(initials(state.user.nom))}</span><span><b>${esc(state.user.nom)}</b><small>${esc(ROLE_LABEL[state.user.role] || state.user.role)}</small></span></button>
+      <button id="aidectx" class="s ghost" title="Aide sur cette page" aria-label="Aide sur cette page">${icon('help', 16)}</button>
       <button id="logout" class="s ghost" title="Se déconnecter">${icon('logout', 16)} Déconnexion</button></header>
       <main id="page"></main></div></div>`;
   document.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(b.dataset.page); });
   $('#moi').onclick = openMonMotDePasse;
   $('#nouv').onclick = (ev) => { ev.preventDefault(); openNouveautes(); };
+  $('#aidectx').onclick = () => { const f = (typeof AIDE !== 'undefined' ? AIDE : []).find((x) => x.pages.includes(state.page)); state.aideFiche = f ? f.id : null; go('aide'); };
   $('#logout').onclick = guard(async () => { await api('auth:logout'); state.user = null; state.page = 'accueil'; showLogin(false); });
   surveillerSousMenu();
   go(state.page);
@@ -370,7 +374,7 @@ function go(page) {
   $('#crumb').innerHTML = `${p.section ? `<span class="muted">${esc(p.section)}</span><span class="muted">›</span>` : ''}<b>${esc(p.t)}</b>`;
   $('#page').innerHTML = '<p class="muted">Chargement…</p>';
   syncSousMenu();
-  const fn = { accueil: pageAccueil, employes: pageEmployes, rubriques: pageRubriques, paie: pagePaie, conges: pageConges, compta: pageCompta, declarations: pageDeclarations, rapports: pageRapports, params: pageParams }[page];
+  const fn = { accueil: pageAccueil, employes: pageEmployes, rubriques: pageRubriques, paie: pagePaie, conges: pageConges, compta: pageCompta, declarations: pageDeclarations, rapports: pageRapports, params: pageParams, finannee: pageFinAnnee, aide: pageAide }[page];
   guard(fn)();
 }
 
@@ -2600,3 +2604,42 @@ async function pageRapports() {
     $('#cfg').onclick = () => window.paie.call('app:openSetup');
   }
 })();
+
+
+// ───────────── Fin d'année : assistant (src/main/finAnnee.js) ─────────────
+const FA_STATUT = { ok: ['Terminé', 'ok'], afaire: ['À faire', 'err'], attention: ['À vérifier', 'warn'], info: ['Conseil', 'info'] };
+async function pageFinAnnee() {
+  const now = new Date();
+  if (!state.faAnnee) state.faAnnee = now.getMonth() <= 2 ? now.getFullYear() - 1 : now.getFullYear();
+  const b = await api('annee:bilan', state.faAnnee);
+  const annees = []; for (let a = now.getFullYear() + 1; a >= now.getFullYear() - 4; a--) annees.push(a);
+  const pages = new Set(visiblePages().map((p) => p.id));
+  $('#page').innerHTML = `<div class="bar"><h2>Fin d'année</h2>
+      <span class="sp"></span><label class="inl">Exercice <select id="fa_a">${annees.map((a) => `<option ${a === b.annee ? 'selected' : ''}>${a}</option>`).join('')}</select></label></div>
+    <p class="muted" style="margin-top:-6px">Ce qu'il reste à faire pour terminer l'exercice et ouvrir janvier. L'assistant ne modifie rien : chaque ligne mène à la page où l'on agit.</p>
+    <div class="banner ${b.termine ? 'ok' : 'err'}">${b.termine ? `${icon('check', 16)} Exercice ${b.annee} terminé${b.attention ? ` — ${b.attention} point(s) à vérifier` : ''}.` : `${icon('alert', 16)} ${b.afaire} étape(s) à terminer avant d'ouvrir janvier ${b.annee + 1}${b.attention ? `, ${b.attention} point(s) à vérifier` : ''}.`}</div>
+    <ol class="fa">${b.etapes.map((e) => `<li class="fa-${FA_STATUT[e.statut][1]}"><div class="fa-t"><b>${esc(e.titre)}</b><span class="badge ${FA_STATUT[e.statut][1]}">${FA_STATUT[e.statut][0]}</span><span class="sp"></span>
+        ${e.page && pages.has(e.page) && e.statut !== 'ok' ? `<button class="s" data-fago="${e.page}">Ouvrir ${esc((PAGES.find((p) => p.id === e.page) || {}).t || '')} ${icon('arrow', 14)}</button>` : ''}</div>
+      <p>${esc(e.message)}</p>${(e.details || []).length ? `<ul>${e.details.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</ol>`;
+  $('#fa_a').onchange = guard(async () => { state.faAnnee = Number($('#fa_a').value); await pageFinAnnee(); });
+  document.querySelectorAll('[data-fago]').forEach((x) => { x.onclick = () => go(x.dataset.fago); });
+}
+
+// ───────────── Aide intégrée (renderer/aide.js) ─────────────
+function pageAide() {
+  const fiches = typeof AIDE !== 'undefined' ? AIDE : [];
+  const cible = state.aideFiche; state.aideFiche = null;
+  $('#page').innerHTML = `<div class="bar"><h2>Aide</h2><span class="sp"></span><input id="aide_q" type="search" placeholder="Rechercher (ex. : clôture, 1024, sauvegarde)" style="min-width:300px;max-width:none"></div>
+    <p class="muted" style="margin-top:-6px">Fiches pratiques. Le bouton ${icon('help', 14)} en haut de chaque page ouvre directement la fiche de cette page.</p>
+    <div class="aide"><nav class="aide-som">${fiches.map((f) => `<a href="#" data-af="${f.id}">${esc(f.titre)}</a>`).join('')}</nav>
+      <div class="aide-fiches">${fiches.map((f) => `<section class="dcard aide-f" id="aide-${f.id}"><h2>${esc(f.titre)}</h2>${f.html}</section>`).join('')}
+      <p class="empty" id="aide_vide" hidden>Aucune fiche ne contient ce mot.</p></div></div>`;
+  const sans = (t) => String(t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  $('#aide_q').oninput = () => {
+    const q = sans($('#aide_q').value.trim()); let n = 0;
+    fiches.forEach((f) => { const el = $(`#aide-${f.id}`); const vu = !q || sans(el.textContent).includes(q); el.hidden = !vu; if (vu) n++; });
+    $('#aide_vide').hidden = n > 0;
+  };
+  document.querySelectorAll('[data-af]').forEach((a) => { a.onclick = (ev) => { ev.preventDefault(); const el = $(`#aide-${a.dataset.af}`); el.hidden = false; el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
+  if (cible && $(`#aide-${cible}`)) { const el = $(`#aide-${cible}`); el.classList.add('vise'); setTimeout(() => el.scrollIntoView({ block: 'start' }), 0); }
+}

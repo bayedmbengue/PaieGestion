@@ -204,3 +204,21 @@ aside .subitem:focus-visible{outline:2px solid #DDF5EA;outline-offset:-2px}
 .banner.err{background:#FDECEC;border-color:#F3B4B4;color:#7A1C1C}
 ul.ctl{margin:6px 0 0;padding-left:18px}ul.ctl li{margin:2px 0}
 .banner.ok{background:#E6F4EE;color:#0B5D40}
+
+/* Fin d'année */
+ol.fa{list-style:none;margin:0;padding:0;display:grid;gap:10px;counter-reset:fa}
+ol.fa>li{counter-increment:fa;background:#fff;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;padding:12px 16px 12px 52px;position:relative}
+ol.fa>li::before{content:counter(fa);position:absolute;left:14px;top:12px;width:26px;height:26px;border-radius:50%;background:#EEF3F1;color:var(--ink);font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:center}
+ol.fa>li.fa-ok{border-left-color:var(--ok)} ol.fa>li.fa-err{border-left-color:var(--err)} ol.fa>li.fa-warn{border-left-color:var(--warn)} ol.fa>li.fa-info{border-left-color:#9DB7AE}
+ol.fa>li.fa-ok::before{content:'✓';background:var(--okbg);color:var(--ok)}
+.fa-t{display:flex;align-items:center;gap:10px} .fa-t b{font-size:14.5px}
+ol.fa p{margin:6px 0 0;color:var(--ink);font-size:13.5px;line-height:1.5} ol.fa ul{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:13px}
+.badge.info{background:#EEF3F1;color:#3F5A52}
+/* Aide */
+.aide{display:grid;grid-template-columns:230px 1fr;gap:18px;align-items:start}
+.aide-som{position:sticky;top:0;display:flex;flex-direction:column;gap:2px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px}
+.aide-som a{padding:7px 10px;border-radius:7px;color:var(--ink);text-decoration:none;font-size:13.5px} .aide-som a:hover{background:#EEF3F1}
+.aide-fiches{display:grid;gap:12px} .aide-f h2{margin:0 0 8px;font-size:16px} .aide-f{font-size:13.5px;line-height:1.6;scroll-margin-top:12px}
+.aide-f ol,.aide-f ul{padding-left:20px;margin:6px 0} .aide-f p{margin:6px 0} .aide-f code{background:#F2F5F4;padding:1px 5px;border-radius:4px;font-size:12.5px}
+.aide-f.vise{border-color:var(--brand);box-shadow:0 0 0 3px rgba(11,93,64,.12)}
+@media (max-width:900px){.aide{grid-template-columns:1fr}.aide-som{position:static}}

@@ -384,6 +384,7 @@ function registerApi(handle, E) {
   // État 1024 : dates de versement, quittances, observations, ajustement et commissions (art. 185 CGI)
   handle('decl:1024', 'read', (annee) => require('./etat1024').saisies(db, Number(annee)));
   handle('decl:1024Save', 'paie', (annee, d) => require('./etat1024').enregistrer(db, Number(annee), d || {}, E.user(), repo.audit));
+  handle('annee:bilan', 'paie', (annee) => require('./finAnnee').bilan(db, Number(annee)));
   handle('paie:controles', 'read', (periodeId) => require('./controles').controlesPeriode(db, Number(periodeId)));
   // Fin de contrat et allocation de congé (src/main/indemnites.js)
   const indem = require('./indemnites');
