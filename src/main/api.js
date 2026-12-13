@@ -357,9 +357,24 @@ function registerApi(handle, E) {
       .concat(p.ecriture.lignes.map((l) => [frDate(p.date), p.ecriture.journal, p.ecriture.piece, l.compte, l.libelle, csvNum(l.debit), csvNum(l.credit)].map(csvCell).join(';')));
     return E.saveFile(nom, [{ name: 'CSV', extensions: ['csv'] }], '\uFEFF' + lines.join('\r\n'));
   });
+  handle('compta:pdf', 'export', async (periodeId, opts) => {
+    const e = await repo.ecrituresOptions(db, Number(periodeId), opts || {});
+    if (e.vide) throw new Error('Aucun bulletin pour cette période : calculez la paie avant d\'imprimer les écritures.');
+    const ent = (await repo.getEntreprise(db)) || {};
+    const nom = `Ecritures_paie_${e.periode.Annee}-${e.cumul ? '01-' : ''}${String(e.periode.Mois).padStart(2, '0')}${e.consolide ? '_consolidees' : e.regroupe ? '_par_compte' : ''}${e.analytique ? '_analytique' : ''}.pdf`;
+    await repo.audit(db, E.user(), 'EXPORT_PDF', 'PeriodePaie', Number(periodeId), nom);
+    return E.deliverPdf(require('./comptaPdf').ecrituresHtml(e, ent), nom);
+  });
   handle('compta:csv', 'export', async (periodeId, opts) => {
     const e = await repo.ecrituresOptions(db, Number(periodeId), opts || {});
     if (e.vide) throw new Error('Aucun bulletin pour cette période : calculez la paie avant d\'exporter les écritures.');
+    if (e.consolide) {
+      const rows = [['Date', 'Journal', 'Pièce', 'Compte', 'Intitulé du compte', 'Total débit', 'Total crédit', 'Solde débiteur', 'Solde créditeur'].map(csvCell).join(';')]
+        .concat(e.lignes.map((l) => [frDate(e.date), e.journal, e.piece, l.compte, l.compteLibelle || l.libelle, csvNum(l.debit), csvNum(l.credit), csvNum(l.soldeDebit), csvNum(l.soldeCredit)].map(csvCell).join(';')));
+      const nom = `Ecritures_paie_${e.periode.Annee}-${e.cumul ? '01-' : ''}${String(e.periode.Mois).padStart(2, '0')}_consolidees.csv`;
+      await repo.audit(db, E.user(), 'EXPORT_COMPTA', 'PeriodePaie', Number(periodeId), nom);
+      return E.saveFile(nom, [{ name: 'CSV', extensions: ['csv'] }], '\uFEFF' + rows.join('\r\n'));
+    }
     const an = !!e.analytique;
     const lines = [['Date', 'Journal', 'Pièce', 'Compte', 'Libellé', 'Débit', 'Crédit'].concat(an ? ['Section analytique'] : []).map(csvCell).join(';')]
       .concat(e.lignes.map((l) => [frDate(e.date), e.journal, e.piece, l.compte, l.libelle, csvNum(l.debit), csvNum(l.credit)].concat(an ? [l.section || ''] : []).map(csvCell).join(';')));

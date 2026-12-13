@@ -107,4 +107,27 @@ function cumulerEcritures(liste) {
   return { lignes, totalDebit, totalCredit, equilibre: Math.abs(totalDebit - totalCredit) < 0.005, sansCompte: [...sansCompte] };
 }
 
-module.exports = { buildEcritures, regrouperReversements, regrouperParCompte, cumulerEcritures, ORGANISMES };
+/**
+ * Version consolidée par numéro de compte : une ligne par compte (toutes rubriques et sections confondues), triée par
+ * numéro, avec le total des mouvements au débit et au crédit et le solde (débiteur ou créditeur), comme une balance.
+ */
+function consoliderParCompte(lignes, plan = {}) {
+  const acc = new Map();
+  for (const l of lignes) {
+    const c = String(l.compte);
+    const e = acc.get(c) || { compte: c, compteLibelle: l.compteLibelle || plan[c] || '', debit: 0, credit: 0, libelles: [] };
+    e.debit = r2(e.debit + Number(l.debit || 0)); e.credit = r2(e.credit + Number(l.credit || 0));
+    if (!e.compteLibelle && plan[c]) e.compteLibelle = plan[c];
+    if (l.libelle && !e.libelles.includes(l.libelle)) e.libelles.push(l.libelle);
+    acc.set(c, e);
+  }
+  const out = [...acc.values()].filter((e) => e.debit || e.credit).map((e) => {
+    const solde = r2(e.debit - e.credit);
+    return { ...e, libelle: e.compteLibelle || e.libelles[0] || e.compte, soldeDebit: solde > 0 ? solde : 0, soldeCredit: solde < 0 ? -solde : 0 };
+  }).sort((a, b) => (a.compte < b.compte ? -1 : a.compte > b.compte ? 1 : 0));   // ordre du plan comptable (classe, puis sous-comptes)
+  const t = (k) => r2(out.reduce((s, l) => s + l[k], 0));
+  const totalDebit = t('debit'); const totalCredit = t('credit');
+  return { lignes: out, totalDebit, totalCredit, totalSoldeDebit: t('soldeDebit'), totalSoldeCredit: t('soldeCredit'), equilibre: Math.abs(totalDebit - totalCredit) < 0.005 };
+}
+
+module.exports = { buildEcritures, regrouperReversements, regrouperParCompte, consoliderParCompte, cumulerEcritures, ORGANISMES };

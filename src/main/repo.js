@@ -1386,7 +1386,11 @@ async function ecrituresOptions(db, periodeId, opts = {}) {
     const c = compta.cumulerEcritures(liste);
     e = { ...e, ...c, vide: false, cumul: true, nbMois: liste.length, piece: `PAIE-${per.Annee}-01-${String(per.Mois).padStart(2, '0')}` };
   }
-  if (opts.regroupe && !e.vide) {
+  if (opts.consolide && !e.vide) {
+    // une ligne par numéro de compte, sections analytiques confondues
+    const plan = Object.fromEntries((await listPlan(db)).map((x) => [x.Compte, x.Libelle]));
+    e = { ...e, ...compta.consoliderParCompte(e.lignes, plan), consolide: true, regroupe: false, analytique: false };
+  } else if (opts.regroupe && !e.vide) {
     const plan = Object.fromEntries((await listPlan(db)).map((x) => [x.Compte, x.Libelle]));
     e = { ...e, ...compta.regrouperParCompte(e.lignes, plan), regroupe: true };
   }

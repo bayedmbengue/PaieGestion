@@ -316,6 +316,7 @@ const ICON_PATHS = {
   play: '<path d="M7 4v16l13-8z"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+  printer: '<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14"/><path d="M12 17h.01"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
@@ -2246,26 +2247,30 @@ async function comptaBarre() {
 async function tabEcritures(periode) {
   const body = $('#cbody');
   if (!periode) { body.innerHTML = '<p class="empty">Période non ouverte : calculez d\'abord la paie.</p>'; return; }
-  const opts = { regroupe: state.comptaRegroupe === 'compte', cumul: state.comptaCumul === 'annee', analytique: !!state.comptaAnalytique };
+  const consolide = state.comptaRegroupe === 'consolide';
+  const opts = { regroupe: state.comptaRegroupe === 'compte', consolide, cumul: state.comptaCumul === 'annee', analytique: !consolide && !!state.comptaAnalytique };
   const e = await api('compta:ecritures', periode.Id, opts);
   if (e.vide) { body.innerHTML = '<p class="empty">Aucun bulletin pour cette période : calculez d\'abord la paie.</p>'; return; }
-  if (can('export')) $('#cbtn').innerHTML = '<button id="cx" class="p">Exporter les écritures (CSV)</button>';
+  if (can('export')) $('#cbtn').innerHTML = `<button id="cpdf">${icon('printer', 15)} Imprimer</button><button id="cx" class="p">Exporter (CSV)</button>`;
   const moisTxt = e.cumul ? `Cumul de janvier à ${MOIS[periode.Mois - 1].toLowerCase()} ${periode.Annee} (${e.nbMois} mois)` : `${MOIS[periode.Mois - 1]} ${periode.Annee}`;
   body.innerHTML = `${e.sansCompte.length ? `<div class="banner"><b>${e.sansCompte.length} rubrique(s) sans compte attribué</b> (compte par défaut utilisé) : ${e.sansCompte.map(esc).join(' ; ')}. Attribuez-leur un compte dans « Comptes et paramètres ».</div>` : ''}
     <div class="bar">
-      <label class="inl">Présentation <select id="cgrp"><option value="rubrique">Détail par rubrique</option><option value="compte" ${opts.regroupe ? 'selected' : ''}>Regroupé par compte</option></select></label>
+      <label class="inl">Présentation <select id="cgrp"><option value="rubrique">Détail par rubrique</option><option value="compte" ${opts.regroupe ? 'selected' : ''}>Regroupé par compte</option><option value="consolide" ${consolide ? 'selected' : ''}>Consolidé par numéro de compte</option></select></label>
       <label class="inl">Période <select id="ccum"><option value="mois">Le mois</option><option value="annee" ${opts.cumul ? 'selected' : ''}>Cumul depuis janvier</option></select></label>
-      <label class="inl"><input type="checkbox" id="cana" ${opts.analytique ? 'checked' : ''}> Ventiler les charges par service (analytique)</label>
+      <label class="inl" ${consolide ? 'title="La version consolidée regroupe toutes les sections : une ligne par numéro de compte."' : ''}><input type="checkbox" id="cana" ${opts.analytique ? 'checked' : ''} ${consolide ? 'disabled' : ''}> Ventiler les charges par service (analytique)</label>
       <span class="sp"></span>${e.equilibre ? '<span class="badge ok">Écriture équilibrée</span>' : '<span class="badge err">Écriture NON équilibrée</span>'}${e.cumul ? '' : periode.Cloturee ? ' <span class="badge ok">Période clôturée</span>' : ' <span class="badge warn">Période ouverte</span>'}</div>
-    <p class="muted" style="margin:0 0 8px">${esc(moisTxt)} — Journal <b>${esc(e.journal)}</b> — Pièce <b>${esc(e.piece)}</b> — Date <b>${fmtDate(e.date)}</b>${e.regroupe ? ' — <b>une ligne par compte</b> (débit et crédit compensés)' : ''}</p>
-    <div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th>${e.analytique ? '<th>Section</th>' : ''}<th>${e.regroupe ? 'Rubriques regroupées' : 'Libellé'}</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
+    <p class="muted" style="margin:0 0 8px">${esc(moisTxt)} — Journal <b>${esc(e.journal)}</b> — Pièce <b>${esc(e.piece)}</b> — Date <b>${fmtDate(e.date)}</b>${e.regroupe ? ' — <b>une ligne par compte</b> (débit et crédit compensés)' : ''}${e.consolide ? ' — <b>une ligne par numéro de compte</b>, toutes rubriques confondues (total des mouvements et solde)' : ''}</p>
+    ${e.consolide ? `<div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th><th class="n">Total débit</th><th class="n">Total crédit</th><th class="n">Solde débiteur</th><th class="n">Solde créditeur</th></tr></thead><tbody>
+    ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td title="${esc((l.libelles || []).join(', '))}">${esc(l.compteLibelle || l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td><td class="n"><b>${l.soldeDebit ? fmt(l.soldeDebit) : ''}</b></td><td class="n"><b>${l.soldeCredit ? fmt(l.soldeCredit) : ''}</b></td></tr>`).join('')}
+    <tr class="tot"><td colspan="2">Total (${e.lignes.length} comptes)</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td><td class="n">${fmt(e.totalSoldeDebit)}</td><td class="n">${fmt(e.totalSoldeCredit)}</td></tr></tbody></table></div>` : `<div class="tw"><table><thead><tr><th>Compte</th><th>Intitulé du compte</th>${e.analytique ? '<th>Section</th>' : ''}<th>${e.regroupe ? 'Rubriques regroupées' : 'Libellé'}</th><th class="n">Débit</th><th class="n">Crédit</th></tr></thead><tbody>
     ${e.lignes.map((l) => `<tr><td><b>${esc(l.compte)}</b></td><td class="muted">${esc(l.compteLibelle)}</td>${e.analytique ? `<td>${l.section ? `<span class="badge">${esc(l.section)}</span>` : (String(l.compte).startsWith('6') ? '<span class="muted">sans service</span>' : '')}</td>` : ''}<td>${e.regroupe ? `<span class="muted">${esc(l.libelles.join(' · '))}</span>` : esc(l.libelle)}</td><td class="n">${l.debit ? fmt(l.debit) : ''}</td><td class="n">${l.credit ? fmt(l.credit) : ''}</td></tr>`).join('')}
-    <tr class="tot"><td colspan="${e.analytique ? 4 : 3}">Total</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td></tr></tbody></table></div>
+    <tr class="tot"><td colspan="${e.analytique ? 4 : 3}">Total</td><td class="n">${fmt(e.totalDebit)}</td><td class="n">${fmt(e.totalCredit)}</td></tr></tbody></table></div>`}
     <p class="muted">Écriture globale de la paie (OD). Les comptes sont des propositions SYSCOHADA à faire valider par votre comptable.</p>`;
   $('#cgrp').onchange = () => { state.comptaRegroupe = $('#cgrp').value; guard(tabEcritures)(periode); };
   $('#ccum').onchange = () => { state.comptaCumul = $('#ccum').value; guard(tabEcritures)(periode); };
   $('#cana').onchange = () => { state.comptaAnalytique = $('#cana').checked; guard(tabEcritures)(periode); };
   if ($('#cx')) $('#cx').onclick = guard(async () => { const r = await api('compta:csv', periode.Id, opts); if (r.saved) toast('Fichier CSV enregistré.'); });
+  if ($('#cpdf')) $('#cpdf').onclick = guard(async () => { const r = await api('compta:pdf', periode.Id, opts); if (r && r.saved) toast('PDF enregistré.'); });
 }
 
 /** Provision pour congés payés à une date (fin d'exercice) et son écriture. */

@@ -36,7 +36,8 @@ const AIDE = [
 
   { id: 'compta', titre: 'Comptabilité', pages: ['compta'], html: `
 <ul><li>Les écritures de paie sont générées d'après les comptes paramétrés (Comptabilité › Comptes et paramètres).</li>
-<li><b>Regrouper par compte</b> : une ligne par compte au lieu d'une par salarié. <b>Cumul</b> : de janvier au mois choisi.</li>
+<li><b>Présentation</b> : détail par rubrique ; <b>regroupé par compte</b> (débit et crédit compensés, par section si l'analytique est cochée) ; <b>consolidé par numéro de compte</b> (une ligne par compte, triée, avec total débit, total crédit et solde). <b>Cumul</b> : de janvier au mois choisi.</li>
+<li><b>Imprimer</b> : édite en PDF la présentation affichée, avec l'en-tête de l'entreprise et les zones « Établi par » et « Visa du comptable ».</li>
 <li><b>Analytique</b> : les charges sont ventilées par service (code du département) ; l'export CSV ajoute une colonne « Section analytique ».</li>
 <li><b>Provision congés</b> : à une date donnée (en général le 31 décembre), droits acquis non pris valorisés avec les charges, écriture 6611/4282 et 6641/4386 (comptes modifiables).</li></ul>` },
 

@@ -17,7 +17,7 @@ const CHANNELS = new Set([
   'cat:list', 'cat:save',
   'conge:types', 'conge:typeSave', 'conge:list', 'conge:jours', 'conge:save', 'conge:statut', 'conge:delete', 'conge:soldes', 'conge:soldeInit',
   'compta:ecritures', 'compta:reverser', 'compta:plan', 'compta:planSave', 'compta:rubriques', 'compta:rubSave', 'compta:params', 'compta:paramSave',
-  'compta:csv', 'compta:virements',
+  'compta:csv', 'compta:pdf', 'compta:virements',
   'rapport:filters', 'rapport:data', 'rapport:csv', 'rapport:pdf',
   'app:info', 'app:openSetup',
 ]);

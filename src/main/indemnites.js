@@ -275,4 +275,4 @@ function certificatHtml(s, ent, lieu = 'Dakar') {
   <div class="sig"><div></div><div>L'employeur<br><span class="note">(nom, qualité, signature et cachet)</span></div></div></body></html>`;
 }
 
-module.exports = { MOTIFS, moisEntre, pourcentageTranches, salaireMoyen, allocationConge, soldeToutCompte, reporterDansPaie, reporterComplementConge, soldeHtml, certificatHtml };
+module.exports = { MOTIFS, moisEntre, pourcentageTranches, salaireMoyen, allocationConge, soldeToutCompte, reporterDansPaie, reporterComplementConge, soldeHtml, certificatHtml, html: { CSS, enTete, esc, frD, frM } };
