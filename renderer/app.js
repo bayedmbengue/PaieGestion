@@ -315,6 +315,7 @@ const ICON_PATHS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="M7 4v16l13-8z"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  calc: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/><path d="M8 11h.01M12 11h.01M16 11h.01M8 15h.01M12 15h.01M16 15h.01M8 18h.01M12 18h.01M16 18h.01"/>',
   flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
   printer: '<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14"/><path d="M12 17h.01"/>',
@@ -456,7 +457,7 @@ async function pageAccueil() {
   let perStatut, perTexte, perAction;
   if (travail) {
     perStatut = '<span class="badge warn">Ouverte</span>';
-    perTexte = rows.length ? `${rows.length} bulletin(s) calculé(s) sur ${emps.length} employé(s) actif(s)` : 'Aucun bulletin calculé pour le moment';
+    perTexte = rows.length ? `${rows.length} bulletin(s) calculé(s) sur ${emps.length}` : 'Aucun bulletin calculé pour le moment';
     perAction = can('paie') ? (rows.length ? 'Vérifier et clôturer' : 'Calculer la paie') : 'Consulter la paie';
   } else if (per && per.Cloturee) {
     perStatut = '<span class="badge ok">Clôturée</span>';
@@ -467,7 +468,6 @@ async function pageAccueil() {
     perTexte = "Aucune période de paie n'est ouverte";
     perAction = can('paie') ? 'Préparer la paie' : 'Consulter la paie';
   }
-  const etapes = [['Ouverture', !!per], ['Calcul', rows.length > 0], ['Clôture', !!(per && per.Cloturee)]];
 
   const pastille = (bg, fg, ic, label, value, unit, sub) => `<div class="acc-k"><div class="acc-ic" style="background:${bg};color:${fg}">${icon(ic, 26)}</div><div><div class="l">${label}</div><div class="v">${value}${unit && value !== '—' ? `<small>${unit}</small>` : ''}</div><div class="s">${sub}</div></div></div>`;
   const synth = [
@@ -516,10 +516,9 @@ async function pageAccueil() {
     <section class="acc-hero"><div class="txt">
       <h2>${heure < 18 ? 'Bonjour' : 'Bonsoir'}${prenom ? ', ' + esc(prenom) : ''} !</h2>
       <p>Bienvenue dans votre espace de gestion de la paie.</p><div class="bar"></div>
-      <div class="per"><div><div class="acc-pt">Paie de <b>${esc(nomPer.toLowerCase())}</b> ${perStatut} · ${perTexte}</div>
-        <div class="acc-steps">${etapes.map(([t, ok], i) => `<span class="${ok ? 'ok' : ''}">${ok ? '✓' : i + 1} ${t}</span>`).join('<i></i>')}</div></div>
-        <button class="acc-btn p" data-go="paie">${esc(perAction)}</button></div>
-    </div>${ACCUEIL_ILLUSTRATION}</section>
+      <div class="per"><span class="it">${icon('calendar', 22)} <b>Paie de ${esc(nomPer.toLowerCase())}</b> ${perStatut}</span><i class="sep"></i><span class="it">${icon('calc', 22)} ${perTexte}</span></div>
+      <button class="acc-cta" data-go="paie">${icon('check', 20)} ${esc(perAction)} <span aria-hidden="true">→</span></button>
+    </div><div class="acc-photo" aria-hidden="true"></div></section>
     <div class="acc-grid">
       <section class="acc-card"><h3>Synthèse de la paie — ${esc(nomPer.toLowerCase())}<a href="#" data-go="paie">Journal de paie →</a></h3>
         ${rows.length ? `<table><tbody>
@@ -543,29 +542,6 @@ async function pageAccueil() {
 }
 
 /** Illustration de la page d'accueil (dessin vectoriel : immeuble de bureaux, arbres, bulletin de paie). */
-const ACCUEIL_ILLUSTRATION = (() => {
-  const g = [];
-  for (let r = 0; r < 6; r += 1) for (let c = 0; c < 4; c += 1) g.push(`<rect x="${445 + c * 38}" y="${138 + r * 40}" width="26" height="26" rx="2" fill="#B9DDCD"/>`);
-  for (let r = 0; r < 9; r += 1) g.push(`<line x1="590" x2="730" y1="${70 + (r + 1) * 33}" y2="${70 + (r + 1) * 33}" stroke="#E9F6F0" stroke-width="2.5"/>`);
-  for (let c = 0; c < 3; c += 1) g.push(`<line x1="${625 + c * 35}" x2="${625 + c * 35}" y1="70" y2="400" stroke="#E9F6F0" stroke-width="2.5"/>`);
-  for (let r = 0; r < 8; r += 1) g.push(`<rect x="748" y="${82 + r * 38}" width="44" height="24" rx="2" fill="#9ACDB8"/>`);
-  const arbres = [[470, 330, 60], [520, 345, 48], [835, 330, 62], [880, 350, 50], [700, 365, 40]].map(([x, y, r]) => `<g><rect x="${x - 4}" y="${y}" width="8" height="${420 - y}" fill="#6B4E2E"/><circle cx="${x}" cy="${y - r * 0.4}" r="${r}" fill="#2E8B57"/><circle cx="${x - r * 0.45}" cy="${y - r * 0.1}" r="${r * 0.7}" fill="#3DA56A"/><circle cx="${x + r * 0.4}" cy="${y - r * 0.65}" r="${r * 0.6}" fill="#5CBF7E"/></g>`).join('');
-  const lignes = [110, 95, 120, 85, 100].map((w, i) => `<rect x="18" y="${72 + i * 24}" width="${w}" height="8" rx="4" fill="#E1EAE6"/><rect x="160" y="${72 + i * 24}" width="32" height="8" rx="4" fill="#C9D8D2"/>`).join('');
-  return `<svg class="art" viewBox="0 0 900 400" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
-    <defs><linearGradient id="acc-sky" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset=".35" stop-color="#E9F5F0"/><stop offset="1" stop-color="#CFEADF"/></linearGradient>
-      <linearGradient id="acc-glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5FB89A"/><stop offset="1" stop-color="#0B6B4D"/></linearGradient>
-      <linearGradient id="acc-fade" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset=".28" stop-color="#fff" stop-opacity="0"/></linearGradient>
-      <filter id="acc-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0B3D2C" flood-opacity=".18"/></filter></defs>
-    <rect width="900" height="400" fill="url(#acc-sky)"/><circle cx="760" cy="80" r="46" fill="#F7D774" opacity=".55"/>
-    <rect x="430" y="120" width="170" height="280" fill="#DDEFE7"/>
-    <rect x="560" y="40" width="250" height="360" fill="#F6FBF9"/><rect x="560" y="40" width="250" height="14" fill="#E3F0EA"/>
-    <rect x="590" y="70" width="140" height="330" fill="url(#acc-glass)"/>${g.join('')}${arbres}
-    <g filter="url(#acc-sh)" transform="translate(300 92) rotate(-6)"><rect width="210" height="250" rx="14" fill="#fff"/>
-      <rect x="18" y="20" width="90" height="12" rx="6" fill="#087F5B"/><rect x="18" y="40" width="130" height="8" rx="4" fill="#C9D8D2"/>${lignes}
-      <rect x="18" y="200" width="174" height="32" rx="8" fill="#E6F4EE"/><rect x="30" y="212" width="60" height="8" rx="4" fill="#087F5B"/><rect x="132" y="210" width="48" height="12" rx="6" fill="#07543F"/></g>
-    <g filter="url(#acc-sh)" transform="translate(470 262)"><circle r="30" fill="#F2C46D"/><circle r="22" fill="#F7D774"/><circle r="10" fill="none" stroke="#C9952B" stroke-width="3"/></g>
-    <rect width="900" height="400" fill="url(#acc-fade)"/></svg>`;
-})();
 
 // ───────────── Employés ─────────────
 async function pageEmployes() {

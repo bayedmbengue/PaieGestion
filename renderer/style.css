@@ -222,3 +222,25 @@ ol.fa p{margin:6px 0 0;color:var(--ink);font-size:13.5px;line-height:1.5} ol.fa 
 .aide-f ol,.aide-f ul{padding-left:20px;margin:6px 0} .aide-f p{margin:6px 0} .aide-f code{background:#F2F5F4;padding:1px 5px;border-radius:4px;font-size:12.5px}
 .aide-f.vise{border-color:var(--brand);box-shadow:0 0 0 3px rgba(11,93,64,.12)}
 @media (max-width:900px){.aide{grid-template-columns:1fr}.aide-som{position:static}}
+
+/* Accueil : bandeau photo sur fond vert (maquette du 13/12/2026) */
+.acc{position:relative}
+#page:has(.acc){background:radial-gradient(1200px 420px at 85% -60px,rgba(8,127,91,.16),transparent 70%),radial-gradient(900px 380px at 10% 105%,rgba(8,127,91,.14),transparent 70%),linear-gradient(180deg,#EEF6F2 0%,#F4F8F6 45%,#EAF3EE 100%)}
+.acc-hero{background:#0A4A38;color:#fff;min-height:360px;box-shadow:0 10px 30px rgba(6,60,44,.25)}
+.acc-hero .acc-photo{position:absolute;right:0;top:0;bottom:0;width:min(56%,700px);background:url('accueil-bureau.jpg') center right/cover no-repeat;z-index:0}
+.acc-hero .acc-photo::before{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#0A4A38 0%,rgba(10,74,56,.6) 18%,rgba(10,74,56,0) 45%)}
+.acc-hero .txt{max-width:760px;padding:40px 48px}
+.acc-hero .txt::before{content:'';display:block;width:86px;height:4px;border-radius:2px;background:#2BB383;margin-bottom:26px}
+.acc-hero .bar{display:none}
+.acc-hero h2{color:#fff;font-size:52px;text-shadow:0 2px 12px rgba(0,0,0,.25)}
+.acc-hero p{color:#E3F1EA;font-size:20px}
+.acc-hero .per{background:none;border:0;padding:0;margin:26px 0 26px;color:#fff;font-size:17px;gap:16px;flex-wrap:wrap}
+.acc-hero .per .it{display:inline-flex;align-items:center;gap:10px} .acc-hero .per b{color:#fff}
+.acc-hero .per .sep{width:2px;height:28px;background:rgba(255,255,255,.55)}
+.acc-hero .per .badge{background:#0F7A57;color:#fff;border-radius:999px;padding:4px 12px;font-size:13.5px;font-weight:600}
+.acc-hero .per .badge.ok{background:#E3F4EC;color:#087F5B}
+.acc-hero .acc-steps{margin:4px 0 22px;color:#CFE6DB} .acc-hero .acc-steps span{color:#CFE6DB} .acc-hero .acc-steps span.ok{color:#8EE0BC} .acc-hero .acc-steps i{background:rgba(255,255,255,.3)}
+.acc-cta{display:inline-flex;align-items:center;gap:10px;background:#0F7A57;color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:14px 22px;font-size:17px;font-weight:600;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.2)}
+.acc-cta:hover{background:#12916A}
+.acc-k{background:rgba(255,255,255,.92)}
+@media (max-width:1100px){.acc-hero .acc-photo{width:100%;opacity:.35}}

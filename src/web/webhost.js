@@ -23,7 +23,7 @@ const { registerApi, makeNeed } = require('../main/api');
 const RENDERER = path.join(__dirname, '..', '..', 'renderer');
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.woff2': 'font/woff2', '.woff': 'font/woff', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
 };
 
 function createWebHost({ config, Database, openDatabase, cleanCfg, version = '1.0.0', token = crypto.randomBytes(24).toString('hex'),
