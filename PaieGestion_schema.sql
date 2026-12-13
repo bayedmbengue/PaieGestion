@@ -314,7 +314,7 @@ INSERT INTO paie.ParametreLegal (Code, Libelle, Valeur, DateDebut, Source, Verif
  (N'CSS_ATMP_PAT',      N'CSS accidents du travail - employeur (%) (1 à 5 selon secteur)', 1.0, '2026-01-01', N'Taux dépend du secteur - à vérifier CSS', 0),
  (N'CSS_PLAFOND',       N'CSS - plafond mensuel',                       63000,    '2026-01-01', N'Source secondaire - à vérifier CSS', 0),
  (N'CFCE_PAT',          N'CFCE - employeur (%)',                        3.0,      '2026-01-01', N'Source secondaire - à vérifier DGID', 0),
- (N'SMIG_MENSUEL',      N'SMIG mensuel',                                76827,    '2026-01-01', N'Source secondaire - à vérifier', 0),
+ (N'SMIG_MENSUEL',      N'SMIG mensuel',                                64223,    '2023-07-01', N'Décret n° 2023-1710 du 7 août 2023 (370,526 F/h)', 0),
  (N'ABATTEMENT_IR',     N'Abattement forfaitaire sur la base IR (%)',   30,       '2026-01-01', N'Source secondaire - à vérifier CGI', 0);
 
 -- Barème IR annuel INDICATIF (à vérifier dans le CGI en vigueur)
