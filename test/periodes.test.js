@@ -20,6 +20,7 @@ function fakeDb(periodes, bulletins = 5) {
       if (/UPDATE paie\.PeriodePaie SET Cloturee=0/.test(sql)) { periodes.find((x) => x.Id === p.id).Cloturee = false; return []; }
       if (/FROM paie\.PeriodePaie WHERE Cloturee=1 AND/.test(sql)) return periodes.filter((x) => x.Cloturee && x.Annee * 12 + x.Mois > p.k);
       if (/INSERT INTO paie\.JournalAudit/.test(sql)) { audits.push(p); return []; }
+      if (/MAX\(Annee \* 12 \+ Mois\) AS dernier/.test(sql)) return [{ dernier: periodes.length ? Math.max(...periodes.map((x) => x.Annee * 12 + x.Mois)) : null }];
       return [];
     },
   };
@@ -68,4 +69,15 @@ test('réouverture : motif obligatoire, refusée si une période est ouverte, tr
   assert.match(db.audits[0].d, /Correction d'une prime/);
   await assert.rejects(() => repo.rouvrirPeriode(db, 2, 'Autre correction', null), /Octobre 2026 est ouverte : clôturez-la avant de rouvrir Novembre 2026/);
   await assert.rejects(() => repo.rouvrirPeriode(db, 1, 'Encore', null), /déjà ouverte/);
+});
+
+test("les mois s'ouvrent dans l'ordre : ni mois sauté, ni mois antérieur à un mois existant", async () => {
+  const db = fakeDb([P(1, 10, true), P(2, 12, true)]);
+  await assert.rejects(() => repo.getOrCreatePeriode(db, 2026, 11), /Novembre 2026 ne peut pas être ouverte : Décembre 2026 existe déjà/);
+  const db2 = fakeDb([P(1, 9, true)]);
+  await assert.rejects(() => repo.getOrCreatePeriode(db2, 2026, 11), /Ouvrez d'abord Octobre 2026/);
+  const db3 = fakeDb([P(1, 12, true)]);
+  assert.equal((await repo.getOrCreatePeriode(db3, 2027, 1)).Mois, 1);   // janvier suit décembre
+  const db4 = fakeDb([]);
+  assert.equal((await repo.getOrCreatePeriode(db4, 2026, 6)).Mois, 6);   // première période : libre
 });

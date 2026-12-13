@@ -308,15 +308,13 @@ INSERT INTO paie.ParametreLegal (Code, Libelle, Valeur, DateDebut, Source, Verif
  (N'IPRES_RG_PAT',      N'IPRES régime général - part patronale (%)',   8.4,      '2026-01-01', N'Source secondaire - à vérifier IPRES', 0),
  (N'IPRES_RG_PLAFOND',  N'IPRES régime général - plafond mensuel',      432000,   '2026-01-01', N'Source secondaire - à vérifier IPRES', 0),
  (N'IPRES_RCC_SAL',     N'IPRES régime complémentaire cadre - salarié (%)',  2.4, '2026-01-01', N'Source secondaire - à vérifier IPRES', 0),
- (N'IPM_SAL',  N'IPM (salarié)', N'COTIS_SAL', 0, 0, 215),
  (N'IPRES_RCC_PAT',     N'IPRES régime complémentaire cadre - employeur (%)',3.6, '2026-01-01', N'Source secondaire - à vérifier IPRES', 0),
- (N'IPM_PAT',  N'IPM (employeur)', N'COTIS_PAT', 0, 0, 515),
  (N'IPRES_RCC_PLAFOND', N'IPRES régime complémentaire cadre - plafond mensuel', 1296000, '2026-01-01', N'Source secondaire - à vérifier IPRES', 0),
  (N'CSS_PF_PAT',        N'CSS prestations familiales - employeur (%)',  7.0,      '2026-01-01', N'Source secondaire - à vérifier CSS', 0),
  (N'CSS_ATMP_PAT',      N'CSS accidents du travail - employeur (%) (1 à 5 selon secteur)', 1.0, '2026-01-01', N'Taux dépend du secteur - à vérifier CSS', 0),
  (N'CSS_PLAFOND',       N'CSS - plafond mensuel',                       63000,    '2026-01-01', N'Source secondaire - à vérifier CSS', 0),
  (N'CFCE_PAT',          N'CFCE - employeur (%)',                        3.0,      '2026-01-01', N'Source secondaire - à vérifier DGID', 0),
- (N'SMIG_MENSUEL',      N'SMIG mensuel',                                76827,    '2026-01-01', N'Source secondaire - à vérifier', 0),
+ (N'SMIG_MENSUEL',      N'SMIG mensuel',                                64223,    '2023-07-01', N'Décret n° 2023-1710 du 7 août 2023 (370,526 F/h)', 0),
  (N'ABATTEMENT_IR',     N'Abattement forfaitaire sur la base IR (%)',   30,       '2026-01-01', N'Source secondaire - à vérifier CGI', 0);
 
 -- Barème IR annuel INDICATIF (à vérifier dans le CGI en vigueur)
@@ -342,6 +340,7 @@ INSERT INTO paie.Rubrique (Code, Libelle, Type, Imposable, SoumisCotisation, Ord
  (N'AVANTAGE_NAT', N'Avantages en nature',           N'GAIN',      1, 1, 70),
  (N'IPRES_RG_SAL',  N'IPRES régime général (salarié)', N'COTIS_SAL', 0, 0, 200),
  (N'IPRES_RCC_SAL', N'IPRES régime cadre (salarié)',   N'COTIS_SAL', 0, 0, 210),
+ (N'IPM_SAL',       N'IPM (salarié)',                  N'COTIS_SAL', 0, 0, 215),
  (N'IR',        N'Impôt sur le revenu',              N'IMPOT',     0, 0, 300),
  (N'TRIMF',     N'TRIMF',                            N'IMPOT',     0, 0, 310),
  (N'AVANCE',    N'Remboursement avance',             N'RETENUE',   0, 0, 400),
@@ -349,6 +348,7 @@ INSERT INTO paie.Rubrique (Code, Libelle, Type, Imposable, SoumisCotisation, Ord
  (N'ABSENCE',   N'Retenue pour absence',             N'RETENUE',   0, 0, 420),
  (N'IPRES_RG_PAT',  N'IPRES régime général (employeur)', N'COTIS_PAT', 0, 0, 500),
  (N'IPRES_RCC_PAT', N'IPRES régime cadre (employeur)',   N'COTIS_PAT', 0, 0, 510),
+ (N'IPM_PAT',       N'IPM (employeur)',                  N'COTIS_PAT', 0, 0, 515),
  (N'CSS_PF_PAT',    N'CSS prestations familiales',       N'COTIS_PAT', 0, 0, 520),
  (N'CSS_ATMP_PAT',  N'CSS accidents du travail',         N'COTIS_PAT', 0, 0, 530),
  (N'CFCE_PAT',      N'CFCE',                             N'COTIS_PAT', 0, 0, 540);

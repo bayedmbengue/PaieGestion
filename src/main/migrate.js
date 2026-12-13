@@ -57,6 +57,17 @@ const MIGRATION07 = path.join(__dirname, '..', '..', 'sql', 'migration_07.sql');
 const MIGRATION06 = path.join(__dirname, '..', '..', 'sql', 'migration_06.sql');
 const MIGRATION08 = path.join(__dirname, '..', '..', 'sql', 'migration_08.sql');
 const MIGRATION09 = path.join(__dirname, '..', '..', 'sql', 'migration_09.sql');
+const MIGRATION10 = path.join(__dirname, '..', '..', 'sql', 'migration_10.sql');
+const MIGRATION11 = path.join(__dirname, '..', '..', 'sql', 'migration_11.sql');
+const MIGRATION12 = path.join(__dirname, '..', '..', 'sql', 'migration_12.sql');
+const MIGRATION13 = path.join(__dirname, '..', '..', 'sql', 'migration_13.sql');
+const MIGRATION14 = path.join(__dirname, '..', '..', 'sql', 'migration_14.sql');
+const MIGRATION15 = path.join(__dirname, '..', '..', 'sql', 'migration_15.sql');
+const MIGRATION16 = path.join(__dirname, '..', '..', 'sql', 'migration_16.sql');
+const MIGRATION17 = path.join(__dirname, '..', '..', 'sql', 'migration_17.sql');
+const MIGRATION18 = path.join(__dirname, '..', '..', 'sql', 'migration_18.sql');
+const MIGRATION19 = path.join(__dirname, '..', '..', 'sql', 'migration_19.sql');
+const MIGRATION20 = path.join(__dirname, '..', '..', 'sql', 'migration_20.sql');
 
 /** Crée les tables/colonnes des congés, catégories et comptabilité si elles manquent (nécessite le droit de créer des tables). */
 async function ensureMigration02(db) {
@@ -170,6 +181,187 @@ async function ensureMigration09(db) {
   }
 }
 
+/** État de la migration 10 (conventions collectives, grilles, date d'ancienneté). */
+async function migration10Ok(db) {
+  const r = (await db.query(`SELECT OBJECT_ID(N'paie.RegleConvention', N'U') AS a, OBJECT_ID(N'paie.GrilleSalaire', N'U') AS b,
+    COL_LENGTH(N'paie.Entreprise', N'PrimeAncienneteAuto') AS c, COL_LENGTH(N'paie.Employe', N'DateAnciennete') AS d`))[0];
+  if (r.a == null || r.b == null || r.c == null || r.d == null) return false;
+  return Number((await db.query(`SELECT COUNT(*) AS n FROM paie.Convention WHERE Code IN (N'CCNI_2019', N'SFD')`))[0].n) === 2;
+}
+
+/** Conventions collectives : règles datées, grilles de salaires, prime d'ancienneté automatique. */
+async function ensureMigration10(db) {
+  if (await migration10Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION10, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (conventions collectives). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_10.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 11 (base de calcul de la prime d'ancienneté choisie par l'entreprise). */
+async function migration11Ok(db) {
+  return (await db.query(`SELECT COL_LENGTH(N'paie.Entreprise', N'PrimeAncienneteBase') AS c`))[0].c != null;
+}
+
+async function ensureMigration11(db) {
+  if (await migration11Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION11, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (prime d'ancienneté). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_11.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 12 (13ème mois). */
+async function migration12Ok(db) {
+  const r = (await db.query(`SELECT COL_LENGTH(N'paie.Entreprise', N'TreiziemeActif') AS c,
+    (SELECT COUNT(*) FROM paie.Rubrique WHERE Code = N'TREIZIEME') AS n`))[0];
+  return r.c != null && Number(r.n) > 0;
+}
+
+async function ensureMigration12(db) {
+  if (await migration12Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION12, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (13ème mois). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_12.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 13 (employés exclus d'un mois de paie). */
+async function migration13Ok(db) {
+  return (await db.query(`SELECT OBJECT_ID(N'paie.ExclusionPaie', N'U') AS t`))[0].t != null;
+}
+
+async function ensureMigration13(db) {
+  if (await migration13Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION13, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (exclusion d'un mois de paie). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_13.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 14 (remboursements de prêts, double authentification). */
+async function migration14Ok(db) {
+  const r = (await db.query(`SELECT OBJECT_ID(N'paie.RemboursementPret', N'U') AS t, COL_LENGTH(N'paie.Utilisateur', N'TotpSecret') AS c`))[0];
+  return r.t != null && r.c != null;
+}
+
+async function ensureMigration14(db) {
+  if (await migration14Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION14, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (prêts et double authentification). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_14.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 15 (taux par défaut des rubriques en pourcentage). */
+async function migration15Ok(db) {
+  const r = (await db.query(`SELECT COL_LENGTH(N'paie.Rubrique', N'TauxDefaut') AS c`))[0];
+  return r.c != null;
+}
+
+async function ensureMigration15(db) {
+  if (await migration15Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION15, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (taux par défaut des rubriques). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_15.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 16 (état 1024 : pièce d'identité, épouses, versements fiscaux). */
+async function migration16Ok(db) {
+  const r = (await db.query(`SELECT COL_LENGTH(N'paie.Employe', N'NombreEpouses') AS c, OBJECT_ID(N'paie.VersementFiscal', N'U') AS v, OBJECT_ID(N'paie.Etat1024', N'U') AS e`))[0];
+  return r.c != null && r.v != null && r.e != null;
+}
+
+async function ensureMigration16(db) {
+  if (await migration16Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION16, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (état 1024). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_16.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 17 (SMIG mensuel dans les paramètres légaux). */
+async function migration17Ok(db) {
+  const r = (await db.query(`SELECT COUNT(*) AS n FROM paie.ParametreLegal WHERE Code = N'SMIG_MENSUEL'`))[0];
+  return Number(r.n) >= 1;
+}
+
+async function ensureMigration17(db) {
+  if (await migration17Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION17, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (SMIG). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_17.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 18 (rôle Validateur, validation des périodes, audit avant/après). */
+async function migration18Ok(db) {
+  const r = (await db.query(`SELECT (SELECT COUNT(*) FROM paie.Role WHERE Code = N'VALIDATEUR') AS r,
+    COL_LENGTH(N'paie.PeriodePaie', N'ValideePar') AS v, COL_LENGTH(N'paie.JournalAudit', N'Apres') AS a`))[0];
+  return Number(r.r) > 0 && r.v != null && r.a != null;
+}
+
+async function ensureMigration18(db) {
+  if (await migration18Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION18, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (validation de la paie). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_18.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 19 (rubriques de congé et de fin de contrat, indemnité de fin de CDD). */
+async function migration19Ok(db) {
+  const r = (await db.query(`SELECT (SELECT COUNT(*) FROM paie.Rubrique WHERE Code IN (N'COMPL_CONGE', N'IND_CONGE', N'IND_PREAVIS', N'IND_LICENC', N'FRAIS_FUNER')) AS r,
+    (SELECT COUNT(*) FROM paie.ParametreLegal WHERE Code = N'FIN_CDD_PCT') AS p`))[0];
+  return Number(r.r) >= 5 && Number(r.p) >= 1;
+}
+
+async function ensureMigration19(db) {
+  if (await migration19Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION19, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (congés et fin de contrat). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_19.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
+/** État de la migration 20 (échéances de contrat, ayants droit, comptes de provision). */
+async function migration20Ok(db) {
+  const r = (await db.query(`SELECT COL_LENGTH(N'paie.Employe', N'FinEssai') AS f, OBJECT_ID(N'paie.AyantDroit', N'U') AS a,
+    (SELECT COUNT(*) FROM paie.ParametreCompta WHERE Cle = N'COMPTE_PROV_CONGE') AS c`))[0];
+  return r.f != null && r.a != null && Number(r.c) > 0;
+}
+
+async function ensureMigration20(db) {
+  if (await migration20Ok(db)) return;
+  try {
+    await db.batch(fs.readFileSync(MIGRATION20, 'utf8'));
+  } catch (e) {
+    throw new Error("Une mise à jour de la base est nécessaire (contrats et ayants droit). Dans SSMS : sélectionnez la base « " + db.cfg.database +
+      " », ouvrez le fichier « migration_20.sql » (dossier « sql » de PaieGestion), exécutez-le, puis relancez PaieGestion. (" + e.message + ')');
+  }
+}
+
 async function ensureMigration05(db) {
   const r = (await db.query(`SELECT COL_LENGTH(N'paie.Rubrique', N'BaseRetenue') AS a, COL_LENGTH(N'paie.Rubrique', N'Echelonne') AS b,
     COL_LENGTH(N'paie.EmployeRubrique', N'MontantPret') AS c, COL_LENGTH(N'paie.EmployeRubrique', N'DureeMois') AS d`))[0];
@@ -248,6 +440,22 @@ async function ensureSchema(db) {
       "Exécutez d'abord le script PaieGestion_schema.sql dans SSMS (base PaieGestion), puis relancez.");
   }
   await ensureMigration02(db);
+  // Reprise des cumuls de l'année (paie versée avant l'application) : table absente des anciens scripts d'installation
+  await db.batch(`
+IF OBJECT_ID(N'paie.CumulAnterieur', N'U') IS NULL
+CREATE TABLE paie.CumulAnterieur (
+  EmployeId      INT NOT NULL CONSTRAINT FK_CumulAnt_Employe REFERENCES paie.Employe(Id),
+  Annee          SMALLINT NOT NULL,
+  JusquAuMois    TINYINT NOT NULL CONSTRAINT CK_CumulAnt_Mois CHECK (JusquAuMois BETWEEN 1 AND 11),
+  NbMois         TINYINT NOT NULL,
+  BrutImposable  DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_BI DEFAULT 0,
+  BrutCfceTrimf  DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_BCT DEFAULT 0,
+  IrRetenu       DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_IR DEFAULT 0,
+  TrimfRetenu    DECIMAL(18,2) NOT NULL CONSTRAINT DF_CumulAnt_TRIMF DEFAULT 0,
+  Commentaire    NVARCHAR(200) NULL,
+  SaisiLe        DATETIME2 NOT NULL CONSTRAINT DF_CumulAnt_SaisiLe DEFAULT SYSDATETIME(),
+  CONSTRAINT PK_CumulAnterieur PRIMARY KEY (EmployeId, Annee)
+);`);
   await db.batch(IPM_SQL);
   await db.batch(`
 IF OBJECT_ID(N'paie.Entreprise', N'U') IS NULL
@@ -295,6 +503,17 @@ WHERE b.DateFin IS NULL AND b.Verifie = 0;
   await ensureMigration07(db);
   await ensureMigration08(db);
   await ensureMigration09(db);
+  await ensureMigration10(db);
+  await ensureMigration11(db);
+  await ensureMigration12(db);
+  await ensureMigration13(db);
+  await ensureMigration14(db);
+  await ensureMigration15(db);
+  await ensureMigration16(db);
+  await ensureMigration17(db);
+  await ensureMigration18(db);
+  await ensureMigration19(db);
+  await ensureMigration20(db);
 }
 
-module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, ensureMigration09, migration09Ok, MIGRATION09, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };
+module.exports = { ensureSchema, ensureMigration03, ensureMigration04, MIGRATION04, ensureMigration05, MIGRATION05, ensureMigration06, MIGRATION06, ensureMigration07, MIGRATION07, ensureMigration08, migration08Ok, MIGRATION08, ensureMigration09, migration09Ok, MIGRATION09, ensureMigration10, migration10Ok, MIGRATION10, ensureMigration11, migration11Ok, MIGRATION11, ensureMigration12, migration12Ok, MIGRATION12, ensureMigration13, migration13Ok, MIGRATION13, ensureMigration14, migration14Ok, MIGRATION14, ensureMigration15, migration15Ok, MIGRATION15, ensureMigration16, migration16Ok, MIGRATION16, ensureMigration17, migration17Ok, MIGRATION17, ensureMigration18, migration18Ok, MIGRATION18, ensureMigration19, migration19Ok, MIGRATION19, ensureMigration20, migration20Ok, MIGRATION20, REDUCTION_FAMILLE, reductionSql, IPM_SQL, seed02Sql, MIGRATION02, MIGRATION03, COMPTES_RUBRIQUES, PARAMS_COMPTA };

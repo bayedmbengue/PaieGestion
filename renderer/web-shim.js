@@ -4,8 +4,17 @@
 (function () {
   if (window.paie) return;
 
+  const COUPURE = "PaieGestion ne répond plus : la fenêtre noire (« node server.js ») a été fermée ou l'ordinateur s'est mis en veille. "
+    + "Relancez « node server.js » ; votre travail enregistré n'est pas perdu.";
   const post = async (url, body) => {
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}), credentials: 'same-origin' });
+    const opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}), credentials: 'same-origin' };
+    let r;
+    try { r = await fetch(url, opts); } catch (e) {
+      // coupure passagère (réveil de l'ordinateur…) : un nouvel essai, puis un message clair au lieu de « Failed to fetch »
+      await new Promise((ok) => setTimeout(ok, 1500));
+      try { r = await fetch(url, opts); } catch (e2) { return { ok: false, error: COUPURE }; }
+    }
+    if (!r.ok && !/json/.test(r.headers.get('content-type') || '')) return { ok: false, error: `Erreur du serveur PaieGestion (${r.status}).` };
     return r.json();
   };
 
@@ -52,8 +61,10 @@
     },
   };
 
-  // Signal de vie : quand la fenêtre est fermée, le serveur s'arrête tout seul
+  // Signal de vie, et signal de fermeture : le serveur s'arrête quand la fenêtre est fermée
   const ping = () => fetch('/api/ping', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
   ping();
-  setInterval(ping, 4000);
+  setInterval(ping, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
+  window.addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye'); } catch (e) { /* fermeture */ } });
 })();
